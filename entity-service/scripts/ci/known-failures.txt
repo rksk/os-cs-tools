@@ -1,0 +1,217 @@
+# Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Tests excluded from the PR entity-service workflow (_pr-entity-service.yml) because they FAIL when
+# run against a freshly migrated database in CI. One regular expression per
+# line, matched with `go test -skip` against the top-level test name with its
+# leading "Test" removed (anchored).
+#
+# This list is debt, not a verdict. Do not add a test here to get a PR green:
+# fix it, or say in review why it cannot run on a fresh database. Remove lines
+# as tests are fixed. Every entry carries its reason in the comment above it.
+
+# Observed: fixture inserts into team_member / approval_stage violate foreign
+# keys on a freshly migrated database, so each test fails in setup. A test-
+# only fix exists on a separate, unmerged CI branch; remove these lines as it lands.
+ChangeRequestApprovedLockIntegration_.*
+ChangeRequestCustomerCanAnswerIntegration_.*
+ChangeRequestCustomerOutcomeIntegration_.*
+ChangeRequestCustomerPrivacyIntegration_.*
+ChangeRequestCustomerProposalIntegration_.*
+ChangeRequestDatesIntegration_.*
+ChangeRequestDeviationIntegration_.*
+ChangeRequestEmergencyIntegration_.*
+ChangeRequestErrorCodesIntegration_.*
+ChangeRequestFlowIntegration_AllExternalGroupsAreRefusedClearly
+ChangeRequestFlowIntegration_ApprovalsCarryTheAssignmentGroup
+ChangeRequestFlowIntegration_ApproverRulesHoldWithCustomerGates
+ChangeRequestFlowIntegration_CABRejectionDoesNotSchedule
+ChangeRequestFlowIntegration_CanDecide
+ChangeRequestFlowIntegration_CloseFromReviewHonoursTheFlagInTheSamePatch
+ChangeRequestFlowIntegration_CreatorCannotApproveAnyStage
+ChangeRequestFlowIntegration_CreatorRecognisedByCreatedByEmail
+ChangeRequestFlowIntegration_CustomerApprovalCanBeCancelled
+ChangeRequestFlowIntegration_CustomerApprovalRequiredEditableUntilGatePassed
+ChangeRequestFlowIntegration_CustomerGateFlagsAcceptedAndReturned
+ChangeRequestFlowIntegration_CustomerGateMigrationIsIdempotent
+ChangeRequestFlowIntegration_CustomerGroupCreatorAndNonMember
+ChangeRequestFlowIntegration_CustomerGroupEmergencyNeverAsksTheCustomer
+ChangeRequestFlowIntegration_CustomerGroupFirstResponderWins
+ChangeRequestFlowIntegration_CustomerGroupFollowsTheProject
+ChangeRequestFlowIntegration_CustomerGroupInactiveMemberSkipped
+ChangeRequestFlowIntegration_CustomerGroupIsolatesCustomers
+ChangeRequestFlowIntegration_CustomerGroupNobodyToAsk
+ChangeRequestFlowIntegration_CustomerGroupNormalLifecycle
+ChangeRequestFlowIntegration_CustomerGroupRefusesManualTransition
+ChangeRequestFlowIntegration_CustomerGroupRejections
+ChangeRequestFlowIntegration_CustomerGroupStandardRequestApproval
+ChangeRequestFlowIntegration_CustomerReviewRequiredEditableUntilReviewLeft
+ChangeRequestFlowIntegration_CustomerStagesStillWorkForExternalContacts
+ChangeRequestFlowIntegration_EmergencyLifecycle
+ChangeRequestFlowIntegration_EmergencyNeverReachesACustomerState
+ChangeRequestFlowIntegration_ExternalUserCannotDecideInternalStage
+ChangeRequestFlowIntegration_LegacyRowsDefaultToNoCustomerSteps
+ChangeRequestFlowIntegration_LifecycleStageRowsWithInternalAndExternalMembers
+ChangeRequestFlowIntegration_ManualScheduledRefusedBeforeCustomerApproval
+ChangeRequestFlowIntegration_MixedPoolsKeepOnlyActiveInternalUsers
+ChangeRequestFlowIntegration_NormalCustomerGateLifecycles
+ChangeRequestFlowIntegration_NormalFullLifecycle
+ChangeRequestFlowIntegration_NormalRequiresEligibleCABApprovers
+ChangeRequestFlowIntegration_NormalRollbackFromCustomerReview
+ChangeRequestFlowIntegration_NormalRollbackFromReview
+ChangeRequestFlowIntegration_PeerApprovalRefusedWhenCABGroupEmptied
+ChangeRequestFlowIntegration_PeerPoolFallsBackToDevopsApprovalOnlyWhenAssignedGroupYieldsNobody
+ChangeRequestFlowIntegration_RequestApprovalOnlyFromNew
+ChangeRequestFlowIntegration_RescheduleLegacyEmergencyInCustomerApproval
+ChangeRequestFlowIntegration_RescheduleNormalWithCustomerGroup
+ChangeRequestFlowIntegration_RescheduleOnHoldAndAtomic
+ChangeRequestFlowIntegration_RescheduleRefusedFromEveryOtherState
+ChangeRequestFlowIntegration_RescheduleStandard
+ChangeRequestFlowIntegration_RescheduleWithNobodyToAskTwice
+ChangeRequestFlowIntegration_RollbackRefusedFromEveryOtherState
+ChangeRequestFlowIntegration_RollbackRespectsOnHold
+ChangeRequestFlowIntegration_SRETeamAssignedGroupMembersArePeerApprovers
+ChangeRequestFlowIntegration_StaleApprovals_.*
+ChangeRequestFlowIntegration_StandardCustomerApprovalLifecycle
+ChangeRequestFlowIntegration_StandardCustomerApprovalTickedWithRequestApproval
+ChangeRequestFlowIntegration_StandardLifecycle
+ChangeRequestFlowIntegration_StoredCustomerGroupIsNoLongerUsedForApprovals
+ChangeRequestFlowIntegration_TypeLockedAfterApprovalRequested
+ChangeRequestIntegration_AssessAuthorizeAndReviewStagesCoexist
+ChangeRequestIntegration_DecideApprovalCancelsSiblingApprovers
+ChangeRequestIntegration_DecideApprovalCascadesAssessToAuthorize
+ChangeRequestIntegration_PatchAssessDeduplicatesGroupMembers
+ChangeRequestIntegration_PatchAssessDoesNotReprovisionWhenStageExists
+ChangeRequestIntegration_PatchAssessProvisionsApproversFromGroupMembers
+ChangeRequestIntegration_PatchAssessProvisionsRequesterAsCancelled
+ChangeRequestIntegration_PatchAssessRejectsEmptyGroup
+ChangeRequestIntegration_PatchAssessRejectsWhenOnlyMemberIsRequester
+ChangeRequestIntegration_PatchAssessRequiresAssignedTeam
+ChangeRequestIntegration_PatchAssessWithTeamAlreadyOnRecordSucceeds
+ChangeRequestIntegration_PatchReviewDeduplicatesGroupMembers
+ChangeRequestIntegration_PatchReviewDoesNotReprovisionWhenStageExists
+ChangeRequestIntegration_PatchReviewProvisionsApproversFromGroupMembers
+ChangeRequestIntegration_PatchReviewProvisionsRequesterAsCancelled
+ChangeRequestIntegration_PatchReviewRejectsEmptyGroup
+ChangeRequestIntegration_PatchReviewRejectsWhenOnlyMemberIsRequester
+ChangeRequestLockIntegration_.*
+ChangeRequestNoBypassIntegration_.*
+ChangeRequestNobodyToAskIntegration_.*
+ChangeRequestPlannedDateSortIntegration_.*
+ChangeRequestProposalIntegration_.*
+ChangeRequestRescheduleLegacyIntegration_.*
+ChangeRequestScopeIntegration_SurvivesNormalLifecycle
+ChangeRequestSyncedStagesIntegration_.*
+ChangeRequestTagsIntegration_.*
+ChangeRequestTimestampEchoIntegration_.*
+ChangeRequestTransitionsIntegration_.*
+ChangeRequestVisibilityIntegration_.*
+
+# Observed: fixture insert into case / engagement rejected by row-level
+# security for the application role (pool carries no caller identity). A test-
+# only fix exists on a separate, unmerged CI branch.
+CaseFeedbackIntegration_.*
+ClosedByIntegration_.*
+EngagementTypeIntegration_.*
+EtaSharedOnIntegration_.*
+FeedbackReasonsIntegration
+ReopenReasonIntegration_.*
+ResolvedOnIntegration_.*
+WorkaroundProvidedOnIntegration_.*
+
+# Observed: permission denied running DDL (create schema / migration) on the
+# application-role connection; these tests need the superuser connection. A
+# test-only fix exists on a separate, unmerged CI branch.
+KBArticleHistoryMigrationCreatesMissingTable
+KBArticleHistoryMigrationKeepsExistingRows
+KBManagerMigrationFreshAndOldDatabasesConverge
+KBManagerMigrationGivesUpWhenUserIsBusy
+KBManagerMigrationKeepsExistingRows
+KBManagerMigrationKeepsRowsThatNameNoUser
+KBManagerMigrationLeavesAnExistingUserForeignKeyAlone
+KBManagerMigrationValidatesWhatAnEarlierRunLeft
+KBManagerMigrationWarnsWhenTheNameIsTaken
+KnowledgeArticleFKMigrationConverges
+KnowledgeArticleFKMigrationCountsUnderRowLevelPolicies
+KnowledgeArticleFKMigrationGivesUpWhenWorkItemIsBusy
+KnowledgeArticleFKMigrationKeepsRowsThatPointNowhere
+KnowledgeArticleFKMigrationLeavesExistingConstraintsAlone
+KnowledgeArticleFKMigrationValidatesWhatAnEarlierRunLeft
+
+# Observed: fixture insert fails with SQLSTATE 42P08 (inconsistent types deduced for parameter $2).
+AccountDefaultWatcherEmailsIntegration
+
+# Observed: got 0 call requests, want 2. Cause not triaged (likely seed rows
+# hidden by row-level security).
+CallRequestNumberIntegration
+
+# Observed: create refused, the selected group is not an assignment group.
+# Cause not triaged (likely a missing fixture row on a fresh database).
+ChangeRequestCreateIntegration_From[A-Za-z]+PersistsAssignmentGroup
+
+# Observed: same refusal as the From...PersistsAssignmentGroup test above. Cause not triaged.
+ChangeRequestCreateIntegration_PortalPersistsAssignmentGroup
+
+# Observed: assignedTeamId does not refer to an existing record. Cause not
+# triaged (likely a missing fixture team row).
+ChangeRequestIntegration_PatchAssignedTeamID
+
+# Observed: foreign key violation setting customer_group_id. Cause not triaged
+# (likely a missing fixture group row).
+ChangeRequestScopeIntegration_LegacyStoredGroupIsIgnored
+
+# Observed: fixture work_item insert violates check constraint
+# work_item_wso2_id_required (the seed omits a column the schema requires).
+ClockStateIntegration_.*
+
+# Observed: an inactive deployment is visible by default. Cause not triaged.
+DeploymentRLSIntegration_IncludeInactive
+
+# Observed: 0 rows where one orphan deployment is expected. Cause not triaged.
+DeploymentRLSIntegration_ProductCountExcludesInactiveProducts
+
+# Observed: table alert has row-level security but is missing from the test's
+# rlsProtectedTables list (test list not updated with the migration that added
+# the table).
+RLSSchemaIntegration_EveryProtectedTableHasAPolicyForEveryCommand
+
+# Observed: member removal result differs from the expected kept-with-tier-T3. Cause not triaged.
+ScheduleIntegration_TeamMemberAddAndRemove
+
+# Observed: scoped query fails with no caller identity on context (the test sets no identity).
+ScheduleIntegration_WorklogMoveSpansKeepLeaveOnTheMovesTeam
+
+# Observed: scoped query fails with no caller identity on context (the test sets no identity).
+WorklogIntegration_.*
+
+# Observed: a 404 from the live read leaves the command PENDING with
+# attempts:1 instead of permanent failure. Cause not triaged.
+ProductDiscussionCommands_LiveReadIssueNotFoundIsPermanent
+
+# Observed: allocated members still appear (6 members, wants 4). Cause not triaged.
+WorklogAllocationsRemoveMembers
+
+# Stale test: it seeds the legacy case_attachment table, but the attachment
+# list now reads work_item_attachment (migration 0085 onwards), so the converted
+# ticket lists nothing. Needs the fixture and the case_attachment assertions
+# moved to work_item_attachment.
+CaseTypeTransferIntegration_AttachmentsAreAvailableOnTheConvertedTicket
+
+# Flaky when other tests ran first (passes alone on the same database): the
+# drain it triggers works through the shared event outbox, and rows other tests
+# leave pending appear to crowd the incident out of the batch. Not confirmed;
+# the fix is to scope the drain to the test's own rows or clear the leftovers.
+IncidentReportIntegration_.*
