@@ -1,0 +1,103 @@
+# Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied. See the License for the
+# specific language governing permissions and limitations
+
+# Reusable: checks every OpenAPI spec of a pull request for YAML that parses
+# but says something else. Called by pr-test-suite.yml; runs the same script
+# as openapi-spec-check.yml (.github/scripts/check-openapi-specs.py) from the
+# checked-out ref, so the PR is judged by the checker it carries.
+name: PR OpenAPI specs
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: "Repository to test, owner/name"
+        required: true
+        type: string
+      ref:
+        description: "Ref or commit to test, for example refs/pull/123/merge"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-openapi-${{ inputs.repository }}-${{ inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openapi:
+    name: OpenAPI specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # A virtualenv, not --user: the runner's system Python refuses pip
+      # installs (PEP 668).
+      - name: Install PyYAML
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyyaml==6.0.2"
+
+      - name: Check every OpenAPI spec
+        id: check
+        run: |
+          set +e
+          if [ ! -f .github/scripts/check-openapi-specs.py ]; then
+            echo "::error::.github/scripts/check-openapi-specs.py is missing from this ref."
+            echo "rc=2" >> "$GITHUB_OUTPUT"
+            exit 2
+          fi
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-openapi-specs.py 2>&1 | tee "$RUNNER_TEMP/openapi-check.log"
+          rc=${PIPESTATUS[0]}
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Summary
+        if: always()
+        env:
+          RC: ${{ steps.check.outputs.rc }}
+        run: |
+          specs="$(git ls-files '*openapi*.yaml' '*openapi*.yml' | wc -l | tr -d ' ')"
+          {
+            printf '## OpenAPI specs\n\n'
+            printf '| Check | Result | Detail |\n|---|---|---|\n'
+            if [ "${RC:-}" = "0" ]; then
+              printf '| Spec YAML (stray keys, duplicate keys, parse errors) | passed | %s spec files |\n' "$specs"
+            else
+              printf '| Spec YAML (stray keys, duplicate keys, parse errors) | **failed** | %s spec files, exit code %s |\n' "$specs" "${RC:-unknown}"
+              if [ -f "$RUNNER_TEMP/openapi-check.log" ]; then
+                printf '\n```\n'
+                head -n 40 "$RUNNER_TEMP/openapi-check.log"
+                printf '```\n'
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload check log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: openapi-check-log
+          path: ${{ runner.temp }}/openapi-check.log
+          if-no-files-found: ignore
+          retention-days: 7
