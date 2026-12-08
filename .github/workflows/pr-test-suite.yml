@@ -43,6 +43,9 @@ name: PR test suite
 run-name: "PR test suite: ${{ inputs.pr }} (${{ inputs.components }})"
 
 on:
+  push:
+    branches:
+      - ci/pr-suite-fork-run
   workflow_dispatch:
     inputs:
       pr:
