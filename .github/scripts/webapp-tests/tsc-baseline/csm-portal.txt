@@ -1,0 +1,2 @@
+# file TScode | reason
+src/features/csm-team-schedule/components/ImportRotaDialog.test.tsx TS2488 | test file iterates ScheduleRota[] | undefined without a guard (recorded at CI introduction)
