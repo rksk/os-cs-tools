@@ -1,5 +1,7 @@
 name: probe
 on:
+  push:
+    branches: [tmp/dispatch-probe]
   workflow_dispatch:
 jobs:
   p:
