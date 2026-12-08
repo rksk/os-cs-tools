@@ -46,7 +46,6 @@ jobs:
       WEBAPP_DIR: ${{ github.workspace }}/pr/apps/${{ matrix.app }}/webapp
       BASELINES: ${{ github.workspace }}/suite/.github/scripts/webapp-tests
       PR_SHA: ${{ inputs.ref }}
-      RESULTS: ${{ runner.temp }}/webapp-results
     steps:
       - name: Validate ref is an exact commit sha
         run: |
@@ -90,7 +89,9 @@ jobs:
           node-version: 24
 
       - name: Prepare results dir
-        run: mkdir -p "$RESULTS"
+        run: |
+          echo "RESULTS=$RUNNER_TEMP/webapp-results" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/webapp-results"
 
       # Every check below runs even if an earlier one failed, so one run reports
       # everything. The Gate step at the end fails the leg.

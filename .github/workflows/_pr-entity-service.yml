@@ -105,7 +105,6 @@ jobs:
       SUPER_URL: postgres://postgres:postgres@127.0.0.1:5432/csm_test?sslmode=disable
       APP_URL: postgres://csm_app:csm_app_pw@127.0.0.1:5432/csm_test?sslmode=disable
       HEALTH_URL: postgres://postgres:postgres@127.0.0.1:5432/csm_migration_health?sslmode=disable
-      OUT_DIR: ${{ runner.temp }}/entity-service-out
       # Suite-owned helpers and lists, never taken from the PR tree.
       CI_DIR: ${{ github.workspace }}/suite/.github/scripts/entity-service
       ENTITY_DIR: ${{ github.workspace }}/pr/entity-service
@@ -152,7 +151,9 @@ jobs:
           cache: false
 
       - name: Prepare output directory
-        run: mkdir -p "$OUT_DIR"
+        run: |
+          echo "OUT_DIR=$RUNNER_TEMP/entity-service-out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/entity-service-out"
 
       - name: Build
         run: go build ./...
