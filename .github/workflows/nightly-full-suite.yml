@@ -29,9 +29,12 @@
 # anywhere.
 name: "Nightly full suite"
 
-run-name: "Nightly full suite: ${{ inputs.branch || 'dev-app-csm-portal' }}"
+run-name: "Nightly full suite: ${{ inputs.branch || 'ci/pr-gate-base' }}"
 
 on:
+  push:
+    branches:
+      - ci/pr-gate-nightly-test
   schedule:
     # 20:30 UTC every day.
     - cron: "30 20 * * *"
@@ -47,7 +50,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-full-suite-${{ inputs.branch || 'dev-app-csm-portal' }}
+  group: nightly-full-suite-${{ inputs.branch || 'ci/pr-gate-base' }}
   cancel-in-progress: true
 
 jobs:
@@ -64,7 +67,7 @@ jobs:
       - name: Resolve head commit
         id: head
         env:
-          BRANCH: ${{ inputs.branch || 'dev-app-csm-portal' }}
+          BRANCH: ${{ inputs.branch || 'ci/pr-gate-base' }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           set -euo pipefail
