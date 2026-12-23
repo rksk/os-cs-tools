@@ -60,6 +60,7 @@ on:
       - main
       - dev-app-csm-portal
       - ci/pr-gate-base
+      - ci/pr-gate-main-sim
 
 permissions:
   contents: read

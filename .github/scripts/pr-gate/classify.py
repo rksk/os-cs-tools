@@ -53,7 +53,7 @@ FULL_LABEL = "full-suite"
 
 # A pull request into one of these branches runs the full tier for every
 # component it touches.
-FULL_BASE_BRANCHES = ("main",)
+FULL_BASE_BRANCHES = ("main", "ci/pr-gate-main-sim")
 
 # Paths that never start a tier on their own. Deliberately narrow: Markdown
 # is NOT ignored in general, because some of it is compiled in (a catalogue
