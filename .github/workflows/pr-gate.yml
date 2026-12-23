@@ -63,6 +63,7 @@ on:
     branches:
       - main
       - dev-app-csm-portal
+      - ci/pr-gate-main-base
 
 permissions:
   contents: read
