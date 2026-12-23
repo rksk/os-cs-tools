@@ -122,3 +122,4 @@ if (typeof window !== "undefined") {
     }
   }, 10_000);
 }
+// gate test: harmless comment
