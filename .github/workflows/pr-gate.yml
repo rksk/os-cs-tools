@@ -21,7 +21,7 @@
 #
 #   changes         lists the changed paths with plain git and asks
 #                   .github/scripts/pr-gate/classify.py which tiers run. The
-#                   rules (risky paths, label, base branches) live there.
+#                   rules (risky paths, label) live there.
 #   fast tier       per touched Go module: build, vet, tests with no database.
 #                   Per touched webapp: typecheck, lint, and only the unit
 #                   tests related to the changed source files.
@@ -29,8 +29,10 @@
 #   full tier       the Postgres-backed entity-service suite, the strict Go
 #                   services suite, and the whole webapp unit test suite with
 #                   its skip allow-list and production build, for the
-#                   touched components, only when the base is main, the label
-#                   full-suite is present, or a risky path changed.
+#                   touched components, only when a risky path changed, the
+#                   CI workflows or scripts changed, or the label full-suite
+#                   is present. The base branch does not select a tier: the
+#                   nightly run covers main and dev-app-csm-portal in full.
 #   gate            the single verdict. Fails when a selected job failed or
 #                   was cancelled; passes when jobs were skipped by design.
 #

@@ -51,9 +51,11 @@ import sys
 # touched or not.
 FULL_LABEL = "full-suite"
 
-# A pull request into one of these branches runs the full tier for every
-# component it touches.
-FULL_BASE_BRANCHES = ("main",)
+# The base branch does NOT select a tier. The gate lives on main, where most
+# pull requests land, so "base is main means full tier" would run the whole
+# suite for every one-line pull request. A release pull request from the
+# integration branch reaches the full tier through its risky paths, and the
+# nightly run covers both branches in full.
 
 # Paths that never start a tier on their own. Deliberately narrow: Markdown
 # is NOT ignored in general, because some of it is compiled in (a catalogue
@@ -253,7 +255,6 @@ def classify(changed, tree, base_ref, labels):
             raise ValueError("refusing a Go module directory with unusual characters")
 
     label_full = FULL_LABEL in labels
-    base_full = base_ref in FULL_BASE_BRANCHES
     ci_changed = False
 
     touched_modules = set()  # module dirs
@@ -264,6 +265,7 @@ def classify(changed, tree, base_ref, labels):
     risky_modules = {}  # module dir -> first reason
     risky_webapps = {}  # webapp name -> first reason
     risky_unowned = []  # (path, reason) with no tested component
+    missing_readers = set()  # reader modules named in the table, absent here
     ignored = unowned = 0
 
     for path in changed:
@@ -283,10 +285,12 @@ def classify(changed, tree, base_ref, labels):
         webapp = next((n for n, prefix in WEBAPPS.items() if path.startswith(prefix)), None)
         module = None if webapp else owning_module(path, modules)
         # Modules whose tests read this file from outside their own tree.
-        readers = sorted({
-            m for pat, mods in CROSS_MODULE_READERS if matches(path, pat)
-            for m in mods if m in modules and m != module
-        })
+        named = {m for pat, mods in CROSS_MODULE_READERS if matches(path, pat) for m in mods}
+        readers = sorted(m for m in named if m in modules and m != module)
+        # A reader that does not exist on this branch is skipped, with a note
+        # in the summary: the table is shared by main and the integration
+        # branch, and a module can exist on only one of them.
+        missing_readers.update(m for m in named if m not in modules)
         reason = next((why for pat, why in RISKY_PATHS if matches(path, pat)), None)
 
         touched_modules.update(readers)
@@ -314,22 +318,19 @@ def classify(changed, tree, base_ref, labels):
                 risky_unowned.append((path, reason))
 
     everything = label_full or ci_changed  # full tier for every component
-    full_touched = everything or base_full  # full tier for every touched one
 
     def why_full(specific):
         if label_full:
             return f"label `{FULL_LABEL}`"
         if ci_changed:
             return "the pull request changes the CI workflows or scripts"
-        if base_full:
-            return f"base branch is `{base_ref}`"
         return f"risky path ({specific})" if specific else None
 
     # Entity service.
     entity_present = ENTITY_SERVICE in modules
     entity_touched = ENTITY_SERVICE in touched_modules
     entity_full = entity_present and (
-        everything or (entity_touched and (base_full or ENTITY_SERVICE in risky_modules))
+        everything or (entity_touched and ENTITY_SERVICE in risky_modules)
     )
 
     # Other Go modules. The full go-services workflow only tests modules that
@@ -341,7 +342,7 @@ def classify(changed, tree, base_ref, labels):
     else:
         go_full = [
             m for m in others
-            if m in touched_modules and modules[m] and (base_full or m in risky_modules)
+            if m in touched_modules and modules[m] and m in risky_modules
         ]
         go_full_filter = go_full
     covered = set(go_full) | ({ENTITY_SERVICE} if entity_full else set())
@@ -353,7 +354,7 @@ def classify(changed, tree, base_ref, labels):
     apps = sorted(WEBAPPS) if everything else sorted(touched_webapps)
     webapp_full_why = {}
     for a in apps:
-        if full_touched:
+        if everything:
             webapp_full_why[a] = why_full(None)
         elif a in risky_webapps:
             webapp_full_why[a] = f"risky path ({risky_webapps[a]})"
@@ -427,6 +428,7 @@ def classify(changed, tree, base_ref, labels):
         "ignored": ignored,
         "unowned": unowned,
         "risky_unowned": risky_unowned,
+        "missing_readers": sorted(missing_readers),
         "base_ref": base_ref,
         "label_full": label_full,
         "nothing": not any(r[1] == "runs" for r in rows),
@@ -459,6 +461,9 @@ def render_summary(explanation):
         lines += ["", "Risky paths outside every tested component (nothing in this suite tests them):", ""]
         for path, reason in e["risky_unowned"][:20]:
             lines.append(f"- {md_escape(reason)}: {md_escape(path)}")
+    if e.get("missing_readers"):
+        lines += ["", "Reader modules named in `CROSS_MODULE_READERS` that are not in this tree (skipped): "
+                  + ", ".join(f"`{md_escape(m)}`" for m in e["missing_readers"]) + "."]
     lines += ["", f"Add the label `{FULL_LABEL}` to run the full tier for every component."]
     return "\n".join(lines) + "\n"
 

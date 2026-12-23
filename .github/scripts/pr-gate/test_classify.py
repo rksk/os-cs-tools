@@ -166,11 +166,24 @@ class ModuleDiscoveryTest(unittest.TestCase):
         mods = c.discover_modules(tree)
         ours = sorted(m for m, has_tests in mods.items() if has_tests and m != c.ENTITY_SERVICE)
         self.assertEqual(ours, theirs)
-        # Every module the cross-module table names exists here.
+        # The rule tables are shared by main and the integration branch, and
+        # a module can exist on only one of them. So a single missing reader
+        # is tolerated (classify skips it with a note), but a row that has
+        # gone dead fails: its pattern matches no file, or none of its
+        # readers exists.
         for pattern, readers in c.CROSS_MODULE_READERS:
-            for m in readers:
-                self.assertIn(m, mods, f"{pattern}: reader module is gone")
             self.assertTrue(any(c.matches(p, pattern) for p in tree), f"{pattern}: matches no file")
+            self.assertTrue(any(m in mods for m in readers), f"{pattern}: no reader module exists")
+        # Risky patterns that name a directory or a file of this repository
+        # must still match something. Generic and preventive patterns (a
+        # config file no webapp has today) are exempt.
+        preventive = {"apps/*/webapp/vitest.config.*"}
+        for pattern, _ in c.RISKY_PATHS:
+            if pattern in preventive:
+                continue
+            self.assertTrue(any(c.matches(p, pattern) for p in tree), f"risky path {pattern}: matches no file")
+        for name, prefix in c.WEBAPPS.items():
+            self.assertTrue(any(p.startswith(prefix) for p in tree), f"webapp {name}: directory is gone")
 
     def test_unusual_module_directory_is_refused(self):
         with self.assertRaises(ValueError):
@@ -244,12 +257,32 @@ class TierTest(unittest.TestCase):
         self.assertFalse(out["run_go_services"])
         self.assertEqual(fast_dirs(out), ["scripts/csm-compose/mock-oidc"])
 
-    def test_base_main_is_full_for_touched_components_only(self):
+    def test_base_branch_does_not_select_a_tier(self):
+        for changed in (["entity-service/internal/handler/case.go"],
+                        ["apps/csm-portal/webapp/src/App.tsx"],
+                        ["apps/csm-portal/backend/internal/handler/h.go", "entity-service/openapi.yaml"]):
+            on_main, _ = run(changed, base="main")
+            on_dev, _ = run(changed, base="dev-app-csm-portal")
+            self.assertEqual(on_main, on_dev, changed)
+            self.assertFalse(on_main["full_tier"], changed)
+
+    def test_plain_go_change_into_main_is_fast_only(self):
         out, _ = run(["entity-service/internal/handler/case.go"], base="main")
-        self.assertTrue(out["run_entity_service"])
+        self.assertEqual(fast_dirs(out), ["entity-service"])
+        self.assertFalse(out["run_entity_service"])
         self.assertFalse(out["run_go_services"])
-        self.assertFalse(out["run_webapps"])
+
+    def test_release_pull_request_into_main_is_full_through_its_risky_paths(self):
+        out, why = run(["entity-service/migrations/0002_x.up.sql",
+                        "entity-service/internal/handler/case.go",
+                        "apps/csm-portal/backend/internal/middleware/auth.go",
+                        "apps/csm-portal/webapp/pnpm-lock.yaml",
+                        "apps/customer-portal/webapp/src/App.tsx"], base="main")
+        self.assertTrue(out["run_entity_service"])
+        self.assertEqual(out["go_services_modules"], ["apps/csm-portal/backend"])
+        self.assertEqual(out["webapp_fast_apps"], ["customer-portal"])
         self.assertFalse(out["run_go_fast"])
+        self.assertNotIn("base branch is", c.render_summary(why))
 
     def test_base_main_docs_only_runs_nothing(self):
         _, why = run(["README.md"], base="main")
@@ -337,10 +370,10 @@ class TierTest(unittest.TestCase):
         self.assertEqual(out["webapp_fast_apps"], [])
         self.assertTrue(out["full_tier"])
 
-    def test_webapp_into_main_is_full(self):
+    def test_webapp_into_main_is_fast(self):
         out, _ = run(["apps/csm-portal/webapp/src/App.tsx"], base="main")
-        self.assertEqual(out["webapp_fast_apps"], [])
-        self.assertTrue(out["full_tier"])
+        self.assertEqual(out["webapp_fast_apps"], ["csm-portal"])
+        self.assertFalse(out["full_tier"])
 
     def test_many_changed_webapp_source_files_run_the_full_tier(self):
         n = c.WEBAPP_RELATED_MAX_FILES
@@ -371,11 +404,10 @@ class TierTest(unittest.TestCase):
                                           "integrations/sre-alert-core-service"])
         self.assertFalse(out["run_entity_service"])
 
-    def test_entity_service_spec_into_main_runs_the_readers_in_full(self):
-        out, _ = run(["entity-service/openapi.yaml"], base="main")
+    def test_entity_service_spec_with_the_label_runs_everything_in_full(self):
+        out, _ = run(["entity-service/openapi.yaml"], labels=["full-suite"])
         self.assertTrue(out["run_entity_service"])
-        self.assertEqual(out["go_services_modules"],
-                         ["apps/csm-portal/backend", "integrations/sre-alert-core-service"])
+        self.assertEqual(out["go_services_modules"], [])
         self.assertFalse(out["run_go_fast"])
 
     def test_markdown_embedded_in_a_go_module_touches_it_and_its_reader(self):
@@ -419,8 +451,15 @@ class TierTest(unittest.TestCase):
 
     def test_reader_missing_from_the_tree_is_not_selected(self):
         tree = [p for p in TREE if not p.startswith("integrations/sre-alert-core-service/")]
-        out, _ = c.classify(["entity-service/openapi.yaml"], tree, "dev-app-csm-portal", [])
+        out, why = c.classify(["entity-service/openapi.yaml"], tree, "dev-app-csm-portal", [])
         self.assertEqual(fast_dirs(out), ["apps/csm-portal/backend", "entity-service"])
+        self.assertEqual(why["missing_readers"], ["integrations/sre-alert-core-service"])
+        self.assertIn("not in this tree (skipped)", c.render_summary(why))
+
+    def test_no_note_when_every_reader_is_present(self):
+        _, why = run(["entity-service/openapi.yaml"])
+        self.assertEqual(why["missing_readers"], [])
+        self.assertNotIn("not in this tree", c.render_summary(why))
 
     def test_sql_outside_tested_components_is_reported_not_run(self):
         out, why = run(["scripts/csm-compose/fixtures/seed.sql"])

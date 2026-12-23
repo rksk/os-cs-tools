@@ -5,7 +5,7 @@ Three entry points share the same reusable workflows (`_pr-*.yml`):
 | Entry point | Trigger | What it runs |
 |---|---|---|
 | `pr-gate.yml` | Automatic, every pull request into `main` or `dev-app-csm-portal` | Tiered by changed paths and risk. See "Automatic gate". |
-| `nightly-full-suite.yml` | Schedule (20:30 UTC daily) and manual dispatch | Every component, in full, on the head of `dev-app-csm-portal`. |
+| `nightly-full-suite.yml` | Schedule (20:30 UTC daily) and manual dispatch | Every component, in full, on the heads of `main` and `dev-app-csm-portal`. |
 | `pr-test-suite.yml` | Manual dispatch only | The components you select, in full, for one pull request. See "Manual suite". |
 
 ## Automatic gate (`pr-gate.yml`)
@@ -35,7 +35,8 @@ widely imported file reaches many tests, so the related run is not always
 short; only static imports are followed; and a red test elsewhere in the
 suite is not seen. A webapp runs its full tier instead when more than 40 of
 its source files changed (`WEBAPP_RELATED_MAX_FILES`), when its dependencies,
-build or test configuration changed, or for any of the reasons below.
+build or test configuration changed, or when the label or a CI change puts
+every component in the full tier.
 
 Markdown is not ignored in general. Some of it is compiled into a service or
 a webapp, so any other Markdown file inside a Go module or a tested webapp
@@ -46,24 +47,33 @@ the entity-service spec, a parity fixture, a compose config). Those files are
 listed in `CROSS_MODULE_READERS` in `classify.py` and also touch the modules
 whose tests read them. Add a row when a test starts reading a file outside
 its own module; the nightly run is the backstop for a row that is missing.
+The rule tables are shared by `main` and `dev-app-csm-portal`: a reader
+module that does not exist on the branch under test is skipped and named in
+the run summary.
 
 The full tier runs when at least one of these holds:
 
-1. The base branch is `main`: full tier for every component the pull request
-   touches. Changing the base of an open pull request to `main` starts a new
-   run with the new base.
+1. A risky path changed: full tier for the component that owns the path.
 2. The pull request carries the label `full-suite`: full tier for every
    component, touched or not. Adding the label starts a new run.
-3. A risky path changed: full tier for the component that owns the path.
-4. Anything under `.github/workflows/` or `.github/scripts/` changed (other
+3. Anything under `.github/workflows/` or `.github/scripts/` changed (other
    than Markdown): full tier for every component, because the pull request
    changes how it is judged.
+4. A webapp rule holds (see the related tests paragraph above).
+
+The base branch does not select a tier. Most pull requests target `main`, so
+"base is `main` means full tier" would run the whole suite for every one-line
+change. A release pull request from `dev-app-csm-portal` into `main` reaches
+the full tier through the risky paths it carries, the label is there for
+anything else, and the nightly run covers both branches in full. Changing the
+base of an open pull request still starts a new run, because the list of
+changed paths depends on the base.
 
 Risky paths are listed in one place, `RISKY_PATHS` in
 `.github/scripts/pr-gate/classify.py`: database migrations, data access
 packages, SQL files, authentication and access middleware, route wiring,
 `go.mod` and `go.sum`, and webapp dependency, build and test config files. Edit that
-list, the label name or the base branches there, and run the unit tests:
+list or the label name there, and run the unit tests:
 
 ```sh
 python3 -m unittest discover -s .github/scripts/pr-gate -p 'test_*.py' -v
@@ -119,16 +129,20 @@ a conflicted pull request gets no gate run until the conflict is resolved.
 
 ### Nightly run (`nightly-full-suite.yml`)
 
-Resolves the head of `dev-app-csm-portal` to one commit sha and runs all four
-components in full against it. It catches what the fast tier leaves out, for
-example a database-backed test broken by a change outside the risky paths.
+Resolves the heads of `main` and `dev-app-csm-portal` to commit shas and runs
+all four components in full against each (once, when both are at the same
+commit). Neither branch gets a full run per pull request, so this is what
+catches a database-backed test broken by a change outside the risky paths, a
+red test the related-tests run did not reach, or a broken production build.
 
 GitHub only fires `schedule` from the workflow file on the repository's
 default branch. The nightly run therefore starts only once this file is on
 the default branch, and it uses the default branch's copy of the suite
-scripts and lists while testing the code of `dev-app-csm-portal`. Scheduled
-runs are limited to the upstream repository; a manual dispatch (with an
-optional `branch` input) works anywhere the file is on the default branch.
+scripts and lists for both branches: an allow-list or baseline updated only
+on `dev-app-csm-portal` is not seen until it is merged to the default branch.
+Scheduled runs are limited to the upstream repository; a manual dispatch
+(with an optional `branches` input) works anywhere the file is on the default
+branch.
 
 ## Manual suite (`pr-test-suite.yml`)
 
