@@ -309,3 +309,4 @@ func addSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "upgrade-insecure-requests")
 	w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 }
+// gate test: harmless comment
