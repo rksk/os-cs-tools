@@ -185,3 +185,4 @@ func (r *accessRepo) HoldsAccountAdminRole(ctx context.Context, email string) (b
 	}
 	return ok, nil
 }
+// gate test: harmless comment
