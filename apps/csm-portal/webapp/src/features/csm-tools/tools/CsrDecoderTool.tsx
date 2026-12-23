@@ -92,6 +92,12 @@ export default function CsrDecoderTool(): JSX.Element {
                 mono: !e.unreadable && e.details.length > 0,
               }))}
           />
+          {csr.otherAttributeOids.length > 0 && (
+            <DetailSection
+              title="Other request attributes"
+              rows={[{ label: "Not interpreted by this tool", value: csr.otherAttributeOids, mono: true }]}
+            />
+          )}
           <DetailSection title="Fingerprint" copyable rows={[{ label: "SHA-256", value: csr.sha256, mono: true }]} />
         </Stack>
       )}

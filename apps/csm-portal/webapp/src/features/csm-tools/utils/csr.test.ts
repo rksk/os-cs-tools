@@ -183,4 +183,26 @@ describe("decodeCsr: ambiguous extension requests", () => {
     const result = await decodeCsr(requestPem(attribute(tlv(0x30, keyUsage(), keyUsage()))));
     expect(result).toEqual({ ok: false, error: expect.stringMatching(/2\.5\.29\.15 more than once/) });
   });
+
+  it("treats the Microsoft extension request OID as an extension request", async () => {
+    const msOid = hex("060a2b060104018237020 10e".replace(" ", ""));
+    const msAttribute = tlv(0x30, msOid, tlv(0x31, tlv(0x30, keyUsage())));
+    const result = await decodeCsr(requestPem(msAttribute));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.requestedExtensions.map((e) => e.name)).toEqual(["Key Usage"]);
+  });
+
+  it("rejects a request that carries both extension request OIDs", async () => {
+    const msOid = hex("060a2b060104018237020 10e".replace(" ", ""));
+    const msAttribute = tlv(0x30, msOid, tlv(0x31, tlv(0x30, basicConstraints())));
+    const result = await decodeCsr(requestPem(attribute(tlv(0x30, keyUsage())), msAttribute));
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/more than one extension request attribute/) });
+  });
+
+  it("lists attributes it does not interpret by OID", async () => {
+    const challenge = tlv(0x30, hex("06092a864886f70d010907"), tlv(0x31, hex("0c0474657374")));
+    const result = await decodeCsr(requestPem(challenge, attribute(tlv(0x30, keyUsage()))));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.otherAttributeOids).toEqual(["1.2.840.113549.1.9.7"]);
+  });
 });

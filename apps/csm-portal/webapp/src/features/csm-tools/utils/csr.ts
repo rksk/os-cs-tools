@@ -52,12 +52,16 @@ export interface CsrInfo {
   subjectAltNames: string[];
   /** Extensions the request asks the CA to add (key usage, basic constraints, ...). */
   requestedExtensions: ExtensionInfo[];
+  /** OIDs of request attributes this tool does not interpret, so nothing in the request is silently dropped. */
+  otherAttributeOids: string[];
   /** True or false when the request's own signature could be checked, null when the algorithm is not supported here. */
   signatureValid: boolean | null;
   sha256: string;
 }
 
 const EXTENSION_REQUEST = "1.2.840.113549.1.9.14";
+/** Microsoft's older OID for the same extension request; a CA may act on either, so both count as one. */
+const MS_EXTENSION_REQUEST = "1.3.6.1.4.1.311.2.1.14";
 
 const CSR_SIGNATURES: Record<string, { family: "rsa" | "ec"; hash: "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512" }> = {
   "1.2.840.113549.1.1.5": { family: "rsa", hash: "SHA-1" },
@@ -125,12 +129,17 @@ export function parseCsrDer(der: Uint8Array): Omit<CsrInfo, "signatureValid" | "
   const algorithmOid = readOid(sequence(algorithm, 1, "Signature algorithm")[0]);
 
   let requestedExtensions: ExtensionInfo[] = [];
+  const otherAttributeOids: string[] = [];
   const attributes = fields[3];
   if (attributes && attributes.cls === 2 && attributes.tagNumber === 0) {
     let seen = 0;
     for (const attribute of children(attributes)) {
       const [oidNode, values] = sequence(attribute, 2, "Request attribute");
-      if (readOid(oidNode) !== EXTENSION_REQUEST) continue;
+      const attributeOid = readOid(oidNode);
+      if (attributeOid !== EXTENSION_REQUEST && attributeOid !== MS_EXTENSION_REQUEST) {
+        otherAttributeOids.push(attributeOid);
+        continue;
+      }
       // A CA could act on a different one than the one shown here, so anything ambiguous is refused.
       seen++;
       if (seen > 1) throw new Asn1Error("The request has more than one extension request attribute, which is ambiguous.");
@@ -153,6 +162,7 @@ export function parseCsrDer(der: Uint8Array): Omit<CsrInfo, "signatureValid" | "
     signatureAlgorithm: signatureAlgorithmName(algorithmOid),
     subjectAltNames: requestedExtensions.find((e) => e.oid === "2.5.29.17")?.details ?? [],
     requestedExtensions,
+    otherAttributeOids,
     verifyParts: { info, spki: fields[2], algorithmOid, signature: signatureNode.content.subarray(1) },
   };
 }
