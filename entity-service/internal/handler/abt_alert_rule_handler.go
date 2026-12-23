@@ -100,3 +100,4 @@ func (h *ABTAlertRuleHandler) GetRuntime(w http.ResponseWriter, r *http.Request)
 	}
 	writeCaseAlertJSON(w, http.StatusOK, resp)
 }
+// gate test: harmless comment
