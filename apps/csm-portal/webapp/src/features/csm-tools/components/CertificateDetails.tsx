@@ -18,6 +18,7 @@ import { Alert, Box, Stack } from "@wso2/oxygen-ui";
 import type { JSX } from "react";
 import DetailSection, { type DetailRow } from "@features/csm-tools/components/DetailSection";
 import { keyText, nameRows, statusMessage } from "@features/csm-tools/utils/certView";
+import UnreadableExtensionsAlert, { UNREADABLE_VALUE } from "@features/csm-tools/components/UnreadableExtensionsAlert";
 import { certificateStatus, type DecodedCertificate } from "@features/csm-tools/utils/x509";
 
 interface CertificateDetailsProps {
@@ -32,14 +33,24 @@ export default function CertificateDetails({ certificate, now, heading }: Certif
   const { info, sha1, sha256 } = certificate;
   const status = statusMessage(certificateStatus(info, now), info.notBefore, info.notAfter);
   const usage: DetailRow[] = [];
-  if (info.basicConstraints) {
+  const broken = (oid: string): boolean => info.extensions.some((e) => e.oid === oid && e.unreadable);
+  if (info.basicConstraints?.unreadable) {
+    usage.push({ label: "Basic constraints", value: `Unknown: ${UNREADABLE_VALUE}` });
+  } else if (info.basicConstraints) {
     usage.push({
       label: "Basic constraints",
       value: `${info.basicConstraints.ca ? "CA certificate" : "Not a CA"}${info.basicConstraints.pathLength !== undefined ? `, path length ${info.basicConstraints.pathLength}` : ""}`,
     });
   }
-  if (info.keyUsage.length) usage.push({ label: "Key usage", value: info.keyUsage });
-  if (info.extendedKeyUsage.length) usage.push({ label: "Extended key usage", value: info.extendedKeyUsage });
+  if (broken("2.5.29.15")) usage.push({ label: "Key usage", value: UNREADABLE_VALUE });
+  else if (info.keyUsage.length) usage.push({ label: "Key usage", value: info.keyUsage });
+  if (broken("2.5.29.37")) usage.push({ label: "Extended key usage", value: UNREADABLE_VALUE });
+  else if (info.extendedKeyUsage.length) usage.push({ label: "Extended key usage", value: info.extendedKeyUsage });
+  const sanRows: DetailRow[] = broken("2.5.29.17")
+    ? [{ label: "Names", value: UNREADABLE_VALUE }]
+    : info.subjectAltNames.length
+      ? [{ label: `Names (${info.subjectAltNames.length})`, value: info.subjectAltNames, mono: true }]
+      : [];
   const others = info.extensions.filter((e) => !["2.5.29.15", "2.5.29.17", "2.5.29.19", "2.5.29.37"].includes(e.oid));
 
   return (
@@ -47,6 +58,7 @@ export default function CertificateDetails({ certificate, now, heading }: Certif
       <Alert severity={status.severity} role="status">
         {status.text}
       </Alert>
+      <UnreadableExtensionsAlert extensions={info.extensions} />
       <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" } }}>
         <DetailSection title="Subject" rows={nameRows(info.subject)} />
         <DetailSection
@@ -65,10 +77,7 @@ export default function CertificateDetails({ certificate, now, heading }: Certif
           { label: "Public key", value: keyText(info.publicKey) },
         ]}
       />
-      <DetailSection
-        title="Subject alternative names"
-        rows={info.subjectAltNames.length ? [{ label: `Names (${info.subjectAltNames.length})`, value: info.subjectAltNames, mono: true }] : []}
-      />
+      <DetailSection title="Subject alternative names" rows={sanRows} />
       <DetailSection title="Usage" rows={usage} />
       <DetailSection
         title="Fingerprints"
@@ -82,8 +91,8 @@ export default function CertificateDetails({ certificate, now, heading }: Certif
         title="Other extensions"
         rows={others.map((e) => ({
           label: `${e.name}${e.critical ? " (critical)" : ""}`,
-          value: e.details.length ? e.details : "Present",
-          mono: e.details.length > 0,
+          value: e.unreadable ? UNREADABLE_VALUE : e.details.length ? e.details : "Present",
+          mono: !e.unreadable && e.details.length > 0,
         }))}
       />
     </Stack>

@@ -139,18 +139,35 @@ export function readOid(node: Asn1Node): string {
   return [first, second, ...parts.slice(1)].join(".");
 }
 
-/** A non-negative INTEGER as a bigint (leading sign byte allowed). */
-export function readBigInt(node: Asn1Node): bigint {
+/** Longest INTEGER content accepted: far above an RSA-16384 modulus or any certificate serial. */
+export const MAX_INTEGER_BYTES = 8192;
+
+/** The INTEGER's content with redundant leading zero bytes removed, after checking it is present and non-negative. */
+function nonNegativeMagnitude(node: Asn1Node): Uint8Array {
   expectTag(node, TAG.INTEGER, "Integer");
-  let value = 0n;
-  for (const byte of node.content) value = (value << 8n) | BigInt(byte);
-  return value;
+  const bytes = node.content;
+  if (bytes.length === 0) throw new Asn1Error("Empty integer.");
+  if (bytes[0] & 0x80) throw new Asn1Error("Negative integers are not allowed here.");
+  let start = 0;
+  while (start < bytes.length - 1 && bytes[start] === 0) start++;
+  return bytes.subarray(start);
 }
 
+/** A non-negative INTEGER as a bigint (leading sign byte allowed). Length is checked before any conversion. */
+export function readBigInt(node: Asn1Node): bigint {
+  const bytes = nonNegativeMagnitude(node);
+  if (bytes.length > MAX_INTEGER_BYTES) throw new Asn1Error("Integer is too large.");
+  return BigInt(`0x${bytesToHex(bytes)}`);
+}
+
+/** A non-negative INTEGER that fits a safe JavaScript number. */
 export function readSmallInt(node: Asn1Node): number {
-  const value = readBigInt(node);
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Asn1Error("Integer is too large.");
-  return Number(value);
+  const bytes = nonNegativeMagnitude(node);
+  if (bytes.length > 7) throw new Asn1Error("Integer is too large.");
+  let value = 0;
+  for (const byte of bytes) value = value * 256 + byte;
+  if (value > Number.MAX_SAFE_INTEGER) throw new Asn1Error("Integer is too large.");
+  return value;
 }
 
 /** Text of a string element, decoded by its type. */

@@ -855,6 +855,33 @@ describe("Time Zone Converter", () => {
   });
 });
 
+describe("Certificate Decoder: undecodable extensions", () => {
+  const mutatedPem = (from: string, to: string): string => {
+    const der = pemBlocks(RSA_CERT_PEM)[0].der;
+    const hex = Array.from(der, (b) => b.toString(16).padStart(2, "0")).join("");
+    expect(hex).toContain(from);
+    const changed = Uint8Array.from(hex.replace(from, to).match(/../g) ?? [], (b) => parseInt(b, 16));
+    return toPem(changed, "CERTIFICATE");
+  };
+
+  it("warns visibly and shows Basic Constraints as unknown rather than not-a-CA", async () => {
+    render(<CertificateDecoderTool />);
+    type("Certificate (PEM or Base64 DER)", mutatedPem("551d130101ff04023000", "551d130101ff04023001"));
+    expect(await screen.findByText(/could not be decoded: Basic Constraints/)).toBeInTheDocument();
+    const cert = screen.getByRole("region", { name: "Certificate" });
+    expect(within(cert).getByText(/^Unknown: This extension could not be decoded\./)).toBeInTheDocument();
+    expect(within(cert).queryByText(/Not a CA/)).not.toBeInTheDocument();
+  });
+
+  it("lists an undecodable SAN as such instead of leaving the section empty", async () => {
+    render(<CertificateDecoderTool />);
+    type("Certificate (PEM or Base64 DER)", mutatedPem("551d1104573055", "551d1104570455"));
+    expect(await screen.findByText(/could not be decoded: Subject Alternative Name/)).toBeInTheDocument();
+    const cert = screen.getByRole("region", { name: "Certificate" });
+    expect(within(cert).getAllByText("This extension could not be decoded.").length).toBeGreaterThan(0);
+  });
+});
+
 describe("Keystore Viewer", () => {
   const fileOf = (base64: string, name: string): File => new File([new Uint8Array(base64ToBytes(base64) as Uint8Array)], name);
   const choose = (file: File): void => {

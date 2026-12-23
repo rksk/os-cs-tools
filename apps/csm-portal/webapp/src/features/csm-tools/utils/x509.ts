@@ -53,6 +53,8 @@ export interface ExtensionInfo {
   critical: boolean;
   /** Decoded lines when the extension is one this tool understands. */
   details: string[];
+  /** True when the extension's value could not be decoded: its details are then unknown, not empty. */
+  unreadable?: boolean;
 }
 
 export interface CertificateInfo {
@@ -70,7 +72,11 @@ export interface CertificateInfo {
   subjectAltNames: string[];
   keyUsage: string[];
   extendedKeyUsage: string[];
-  basicConstraints: { ca: boolean; pathLength?: number } | null;
+  /**
+   * Null when the certificate has no Basic Constraints extension. When the extension is present but
+   * could not be decoded, `unreadable` is true and `ca` is null: it is not reported as "not a CA".
+   */
+  basicConstraints: { ca: boolean | null; pathLength?: number; unreadable?: boolean } | null;
   extensions: ExtensionInfo[];
 }
 
@@ -369,8 +375,9 @@ export function parseExtensions(list: Asn1Node): ExtensionInfo[] {
         default:
       }
     } catch {
-      // An extension this tool cannot read is still listed, without details.
+      // An extension this tool cannot read is still listed, flagged so the UI can say so.
       info.details = [];
+      info.unreadable = true;
     }
     out.push(info);
   }
@@ -380,6 +387,11 @@ export function parseExtensions(list: Asn1Node): ExtensionInfo[] {
 function pathLengthOf(details: string[]): number | undefined {
   const match = /^Path length: (\d+)$/.exec(details.find((d) => d.startsWith("Path length")) ?? "");
   return match ? Number(match[1]) : undefined;
+}
+
+/** The extensions that were present but could not be decoded. */
+export function unreadableExtensions(extensions: ExtensionInfo[]): ExtensionInfo[] {
+  return extensions.filter((e) => e.unreadable);
 }
 
 export function parseCertificate(der: Uint8Array): CertificateInfo {
@@ -421,12 +433,14 @@ export function parseCertificate(der: Uint8Array): CertificateInfo {
     subjectAltNames: detailsOf("2.5.29.17"),
     keyUsage: detailsOf("2.5.29.15"),
     extendedKeyUsage: detailsOf("2.5.29.37"),
-    basicConstraints: basic
-      ? {
-          ca: basic.details.includes("CA: yes"),
-          pathLength: pathLengthOf(basic.details),
-        }
-      : null,
+    basicConstraints: !basic
+      ? null
+      : basic.unreadable
+        ? { ca: null, unreadable: true }
+        : {
+            ca: basic.details.includes("CA: yes"),
+            pathLength: pathLengthOf(basic.details),
+          },
     extensions,
   };
 }

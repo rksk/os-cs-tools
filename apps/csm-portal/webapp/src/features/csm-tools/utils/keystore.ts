@@ -185,9 +185,35 @@ const AES_CBC: Record<string, number> = {
 };
 
 const LEGACY_PBE = /^1\.2\.840\.113549\.1\.12\.1\.\d+$/;
+/** Most iterations any one derivation may ask for. */
 const MAX_ITERATIONS = 2_000_000;
+/** Most iterations all derivations in one file may use together (the MAC and every container). */
+export const MAX_TOTAL_ITERATIONS = 2_000_000;
+/** Most encrypted or plain safe containers read from one file. */
+export const MAX_SAFE_CONTAINERS = 16;
 
 class UnsupportedKeystore extends Error {}
+class Cancelled extends Error {}
+
+/** Work allowed for one file, shared by every derivation, and the signal that can stop it. */
+interface Budget {
+  remaining: number;
+  signal?: AbortSignal;
+}
+
+function checkCancelled(budget: Budget): void {
+  if (budget.signal?.aborted) throw new Cancelled("Cancelled.");
+}
+
+/** Takes `iterations` from the file's total budget, or refuses the file. */
+function spend(budget: Budget, iterations: number): void {
+  checkCancelled(budget);
+  if (iterations > MAX_ITERATIONS) throw new UnsupportedKeystore("The file asks for an unreasonable number of iterations.");
+  if (iterations > budget.remaining) {
+    throw new UnsupportedKeystore("The file asks for more key-derivation work in total than this tool allows, so it was not opened.");
+  }
+  budget.remaining -= iterations;
+}
 
 function bmpPassword(password: string): Uint8Array {
   const out = new Uint8Array(password.length * 2 + 2);
@@ -206,6 +232,7 @@ async function pkcs12Kdf(
   iterations: number,
   id: number,
   length: number,
+  budget: Budget,
 ): Promise<Uint8Array> {
   const { size: u, block: v } = hash;
   const fill = (input: Uint8Array): Uint8Array => {
@@ -219,7 +246,10 @@ async function pkcs12Kdf(
   const out: Uint8Array[] = [];
   for (let produced = 0; produced < length; produced += u) {
     let a = new Uint8Array(await crypto.subtle.digest(hash.name, copy(concatBytes(diversifier, state))));
-    for (let i = 1; i < iterations; i++) a = new Uint8Array(await crypto.subtle.digest(hash.name, copy(a)));
+    for (let i = 1; i < iterations; i++) {
+      checkCancelled(budget);
+      a = new Uint8Array(await crypto.subtle.digest(hash.name, copy(a)));
+    }
     out.push(a);
     if (produced + u >= length) break;
     const b = new Uint8Array(v);
@@ -236,7 +266,7 @@ async function pkcs12Kdf(
   return concatBytes(...out).subarray(0, length);
 }
 
-async function verifyMac(pfx: Asn1Node[], authSafe: Uint8Array, password: string): Promise<boolean | null> {
+async function verifyMac(pfx: Asn1Node[], authSafe: Uint8Array, password: string, budget: Budget): Promise<boolean | null> {
   const macData = pfx[2];
   if (!macData) return null;
   const [digestInfo, saltNode, iterNode] = sequence(macData, 2, "MAC data");
@@ -250,7 +280,8 @@ async function verifyMac(pfx: Asn1Node[], authSafe: Uint8Array, password: string
   // An empty password is written two ways in the wild: with and without the BMPString terminator.
   const candidates = password === "" ? [bmpPassword(""), new Uint8Array(0)] : [bmpPassword(password)];
   for (const candidate of candidates) {
-    const key = await pkcs12Kdf(hash, candidate, salt, iterations, 3, hash.size);
+    spend(budget, iterations);
+    const key = await pkcs12Kdf(hash, candidate, salt, iterations, 3, hash.size, budget);
     const hmacKey = await crypto.subtle.importKey("raw", copy(key), { name: "HMAC", hash: hash.name }, false, ["sign"]);
     const mac = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, copy(authSafe)));
     if (bytesToHex(mac) === expected) return true;
@@ -259,7 +290,7 @@ async function verifyMac(pfx: Asn1Node[], authSafe: Uint8Array, password: string
 }
 
 /** Decrypts an EncryptedData container written with PBES2 (PBKDF2 + AES-CBC). */
-async function decryptPbes2(algorithm: Asn1Node, ciphertext: Uint8Array, password: string): Promise<Uint8Array> {
+async function decryptPbes2(algorithm: Asn1Node, ciphertext: Uint8Array, password: string, budget: Budget): Promise<Uint8Array> {
   const [oidNode, params] = sequence(algorithm, 1, "Encryption algorithm");
   const oid = readOid(oidNode);
   if (LEGACY_PBE.test(oid)) {
@@ -287,6 +318,8 @@ async function decryptPbes2(algorithm: Asn1Node, ciphertext: Uint8Array, passwor
   const [schemeOid, iv] = sequence(scheme, 2, "Encryption scheme");
   const keyLength = AES_CBC[readOid(schemeOid)];
   if (!keyLength) throw new UnsupportedKeystore("Unsupported cipher: only AES-CBC is supported.");
+  // One derivation cannot be interrupted once started, so it is charged and checked before it begins and after it ends.
+  spend(budget, iterations);
   const base = await crypto.subtle.importKey("raw", copy(new TextEncoder().encode(password)), "PBKDF2", false, ["deriveKey"]);
   const key = await crypto.subtle.deriveKey(
     { name: "PBKDF2", salt: copy(salt), iterations, hash },
@@ -295,6 +328,7 @@ async function decryptPbes2(algorithm: Asn1Node, ciphertext: Uint8Array, passwor
     false,
     ["decrypt"],
   );
+  checkCancelled(budget);
   return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CBC", iv: copy(expectTag(iv, TAG.OCTET_STRING, "IV").content) }, key, copy(ciphertext)));
 }
 
@@ -340,7 +374,7 @@ function readBags(contents: Uint8Array): Bag[] {
   return bags;
 }
 
-async function readPkcs12(data: Uint8Array, password: string): Promise<ToolResult<KeystoreContents>> {
+async function readPkcs12(data: Uint8Array, password: string, signal?: AbortSignal): Promise<ToolResult<KeystoreContents>> {
   const pfx = sequence(parseDer(data), 2, "PKCS#12 file");
   if (readSmallInt(pfx[0]) !== 3) return fail("Unsupported PKCS#12 version.");
   const [contentType, content] = sequence(pfx[1], 2, "PKCS#12 content");
@@ -349,11 +383,17 @@ async function readPkcs12(data: Uint8Array, password: string): Promise<ToolResul
   }
   const authSafe = expectTag(children(content)[0], TAG.OCTET_STRING, "Authenticated safe").content;
 
-  const mac = await verifyMac(pfx, authSafe, password);
+  const budget: Budget = { remaining: MAX_TOTAL_ITERATIONS, signal };
+  const mac = await verifyMac(pfx, authSafe, password, budget);
   if (mac === false) return fail(WRONG_PASSWORD);
 
   const bags: Bag[] = [];
-  for (const info of children(parseDer(authSafe))) {
+  const containers = children(parseDer(authSafe));
+  if (containers.length > MAX_SAFE_CONTAINERS) {
+    throw new UnsupportedKeystore(`The file has more than ${MAX_SAFE_CONTAINERS} safe containers, which is more than this tool will read.`);
+  }
+  for (const info of containers) {
+    checkCancelled(budget);
     const [type, wrapped] = sequence(info, 2, "Safe container");
     const typeOid = readOid(type);
     const inner = children(wrapped)[0];
@@ -365,9 +405,9 @@ async function readPkcs12(data: Uint8Array, password: string): Promise<ToolResul
       if (cipher.cls !== 2 || cipher.tagNumber !== 0 || cipher.constructed) throw new UnsupportedKeystore("Unsupported encrypted content layout.");
       let plain: Uint8Array;
       try {
-        plain = await decryptPbes2(algorithm, cipher.content, password);
+        plain = await decryptPbes2(algorithm, cipher.content, password, budget);
       } catch (error) {
-        if (error instanceof UnsupportedKeystore || error instanceof Asn1Error) throw error;
+        if (error instanceof UnsupportedKeystore || error instanceof Asn1Error || error instanceof Cancelled) throw error;
         return fail(WRONG_PASSWORD);
       }
       try {
@@ -399,9 +439,10 @@ async function readPkcs12(data: Uint8Array, password: string): Promise<ToolResul
 }
 
 /** Opens a keystore file's bytes. The password is used here and nowhere else. */
-export async function readKeystore(data: Uint8Array, password: string): Promise<ToolResult<KeystoreContents>> {
+export async function readKeystore(data: Uint8Array, password: string, signal?: AbortSignal): Promise<ToolResult<KeystoreContents>> {
   if (data.length > MAX_KEYSTORE_BYTES) return fail("That file is larger than 10 MB, which is too big for a keystore.");
   if (data.length < 4) return fail("That file is too short to be a keystore.");
+  if (signal?.aborted) return fail("Opening the keystore was cancelled.");
   try {
     if (data[0] === 0xfe && data[1] === 0xed && data[2] === 0xfe && data[3] === 0xed) return await readJks(data, password);
     if (data[0] === 0xce && data[1] === 0xce && data[2] === 0xce && data[3] === 0xce) {
@@ -410,9 +451,10 @@ export async function readKeystore(data: Uint8Array, password: string): Promise<
     if (new TextDecoder("latin1").decode(data.subarray(0, 40)).includes("-----BEGIN")) {
       return fail("This is a PEM text file, not a keystore. Use the Certificate Decoder for PEM certificates.");
     }
-    if (data[0] === 0x30) return await readPkcs12(data, password);
+    if (data[0] === 0x30) return await readPkcs12(data, password, signal);
     return fail("Not a recognised keystore. Supported: JKS and PKCS#12 (.p12, .pfx).");
   } catch (error) {
+    if (error instanceof Cancelled) return fail("Opening the keystore was cancelled.");
     if (error instanceof UnsupportedKeystore) return fail(error.message);
     if (error instanceof Asn1Error) return fail(`Could not read the keystore: ${error.message}`);
     return fail("Could not read the keystore. The file may be damaged.");

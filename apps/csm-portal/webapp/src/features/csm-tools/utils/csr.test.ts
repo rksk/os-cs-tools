@@ -15,7 +15,7 @@
 // under the License.
 
 import { describe, expect, it } from "vitest";
-import { pemBlocks, toPem } from "./asn1";
+import { children, concatBytes, parseDer, pemBlocks, toPem } from "./asn1";
 import { decodeCsr, generateCsr, type CsrOptions } from "./csr";
 import { EC_CSR_PEM, RSA_CERT_PEM, RSA_CSR_PEM } from "./testFixtures";
 
@@ -133,5 +133,54 @@ describe("generateCsr", () => {
     expect(await generateCsr({ ...BASE, commonName: "bad\nname" })).toEqual({ ok: false, error: "Common name contains a control character." });
     expect(await generateCsr({ ...BASE, subjectAltNames: ["bad name!"] })).toEqual({ ok: false, error: expect.stringMatching(/is not a valid DNS name/) });
     expect(await generateCsr({ ...BASE, subjectAltNames: ["münchen.example"] })).toEqual({ ok: false, error: expect.stringMatching(/punycode/) });
+  });
+});
+
+describe("decodeCsr: ambiguous extension requests", () => {
+  const tlv = (tag: number, ...parts: Uint8Array[]): Uint8Array => {
+    const body = concatBytes(...parts);
+    if (body.length < 0x80) return concatBytes(Uint8Array.of(tag, body.length), body);
+    return concatBytes(Uint8Array.of(tag, 0x82, body.length >> 8, body.length & 0xff), body);
+  };
+  const hex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g) ?? [], (b) => parseInt(b, 16));
+  const EXT_REQ_OID = hex("06092a864886f70d01090e");
+  // The public key info of a real fixture, so only the attributes differ.
+  const spki = children(children(parseDer(pemBlocks(RSA_CSR_PEM)[0].der))[0])[2].raw;
+  const extension = (oidHex: string, valueHex: string): Uint8Array => tlv(0x30, hex(oidHex), tlv(0x04, hex(valueHex)));
+  const basicConstraints = (): Uint8Array => extension("0603551d13", "3000");
+  const keyUsage = (): Uint8Array => extension("0603551d0f", "03020780");
+  const attribute = (...values: Uint8Array[]): Uint8Array => tlv(0x30, EXT_REQ_OID, ...values.map((v) => tlv(0x31, v)));
+
+  const requestPem = (...attributes: Uint8Array[]): string => {
+    const info = tlv(0x30, hex("020100"), tlv(0x30), spki, tlv(0xa0, ...attributes));
+    const algorithm = tlv(0x30, hex("06092a864886f70d01010b"), hex("0500"));
+    return toPem(tlv(0x30, info, algorithm, tlv(0x03, hex("00"), new Uint8Array(8))), "CERTIFICATE REQUEST");
+  };
+
+  it("still reads a request with exactly one extension request", async () => {
+    const result = await decodeCsr(requestPem(attribute(tlv(0x30, basicConstraints(), keyUsage()))));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.requestedExtensions.map((e) => e.name)).toEqual(["Basic Constraints", "Key Usage"]);
+  });
+
+  it("rejects more than one extension request attribute", async () => {
+    const one = attribute(tlv(0x30, keyUsage()));
+    const result = await decodeCsr(requestPem(one, attribute(tlv(0x30, basicConstraints()))));
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/more than one extension request attribute/) });
+  });
+
+  it("rejects more than one value in the extension request SET", async () => {
+    const result = await decodeCsr(requestPem(tlv(0x30, EXT_REQ_OID, tlv(0x31, tlv(0x30, keyUsage()), tlv(0x30, basicConstraints())))));
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/exactly one value/) });
+  });
+
+  it("rejects an extension request with no value", async () => {
+    const result = await decodeCsr(requestPem(tlv(0x30, EXT_REQ_OID, tlv(0x31))));
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/exactly one value/) });
+  });
+
+  it("rejects a duplicate extension OID", async () => {
+    const result = await decodeCsr(requestPem(attribute(tlv(0x30, keyUsage(), keyUsage()))));
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/2\.5\.29\.15 more than once/) });
   });
 });

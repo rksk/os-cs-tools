@@ -127,10 +127,20 @@ export function parseCsrDer(der: Uint8Array): Omit<CsrInfo, "signatureValid" | "
   let requestedExtensions: ExtensionInfo[] = [];
   const attributes = fields[3];
   if (attributes && attributes.cls === 2 && attributes.tagNumber === 0) {
+    let seen = 0;
     for (const attribute of children(attributes)) {
       const [oidNode, values] = sequence(attribute, 2, "Request attribute");
-      if (readOid(oidNode) === EXTENSION_REQUEST) {
-        requestedExtensions = parseExtensions(children(values)[0]);
+      if (readOid(oidNode) !== EXTENSION_REQUEST) continue;
+      // A CA could act on a different one than the one shown here, so anything ambiguous is refused.
+      seen++;
+      if (seen > 1) throw new Asn1Error("The request has more than one extension request attribute, which is ambiguous.");
+      const valueList = children(values);
+      if (valueList.length !== 1) throw new Asn1Error("The extension request attribute must hold exactly one value.");
+      requestedExtensions = parseExtensions(valueList[0]);
+      const oids = new Set<string>();
+      for (const extension of requestedExtensions) {
+        if (oids.has(extension.oid)) throw new Asn1Error(`The request lists the extension ${extension.oid} more than once.`);
+        oids.add(extension.oid);
       }
     }
   }

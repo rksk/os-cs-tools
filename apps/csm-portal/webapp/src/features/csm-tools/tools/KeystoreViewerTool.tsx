@@ -45,14 +45,31 @@ export default function KeystoreViewerTool(): JSX.Element {
   const [opened, setOpened] = useState<Opened | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
+
+  // Every onFile, open, clear and unmount starts a new run. A run that finds it is no longer current stops
+  // publishing, and the controller stops a long key derivation that is still going.
+  const run = useRef(0);
+  const controller = useRef<AbortController | null>(null);
 
   const wipe = (): void => {
     bytes.current?.fill(0);
     bytes.current = null;
   };
 
+  /** Invalidates every run in flight and returns the new run's id. */
+  const startRun = (): number => {
+    controller.current?.abort();
+    controller.current = null;
+    run.current += 1;
+    return run.current;
+  };
+
   useEffect(
     () => () => {
+      run.current += 1;
+      controller.current?.abort();
+      controller.current = null;
       bytes.current?.fill(0);
       bytes.current = null;
     },
@@ -60,10 +77,19 @@ export default function KeystoreViewerTool(): JSX.Element {
   );
 
   const onFile = async (file: File): Promise<void> => {
+    const id = startRun();
     wipe();
     setOpened(null);
     setError("");
+    setBusy(false);
+    setReading(true);
     const read = await readFileBytes(file, MAX_KEYSTORE_BYTES);
+    if (id !== run.current) {
+      // Replaced, cleared or unmounted while reading: the bytes that just arrived are not kept.
+      if (read.ok) read.value.fill(0);
+      return;
+    }
+    setReading(false);
     if (!read.ok) {
       setFileName("");
       setError(read.error);
@@ -74,11 +100,16 @@ export default function KeystoreViewerTool(): JSX.Element {
   };
 
   const open = async (): Promise<void> => {
-    if (!bytes.current) return;
+    const data = bytes.current;
+    if (!data) return;
+    const id = startRun();
+    const abort = new AbortController();
+    controller.current = abort;
     setBusy(true);
     setError("");
     setOpened(null);
-    const result = await readKeystore(bytes.current, password);
+    const result = await readKeystore(data, password, abort.signal);
+    if (id !== run.current) return;
     if (!result.ok) {
       setBusy(false);
       setError(result.error);
@@ -89,6 +120,7 @@ export default function KeystoreViewerTool(): JSX.Element {
       const certificates: DecodedCertificate[] = [];
       for (const der of entry.certificates) {
         const decoded = await decodeCertificates(der);
+        if (id !== run.current) return;
         if (decoded.ok) certificates.push(...decoded.value);
         else {
           setBusy(false);
@@ -103,12 +135,14 @@ export default function KeystoreViewerTool(): JSX.Element {
   };
 
   const clear = (): void => {
+    startRun();
     wipe();
     setFileName("");
     setPassword("");
     setOpened(null);
     setError("");
     setBusy(false);
+    setReading(false);
   };
 
   const keys = opened?.entries.filter((e) => e.kind === "private-key").length ?? 0;
@@ -141,7 +175,7 @@ export default function KeystoreViewerTool(): JSX.Element {
         <Button type="submit" variant="contained" disabled={!fileName || busy} sx={{ mt: 1 }}>
           {busy ? "Opening..." : "Open keystore"}
         </Button>
-        <Button size="small" color="error" variant="text" disabled={!fileName && !password && !opened && !error} onClick={clear} sx={{ mt: 1 }}>
+        <Button size="small" color="error" variant="text" disabled={!fileName && !password && !opened && !error && !reading} onClick={clear} sx={{ mt: 1 }}>
           Clear
         </Button>
       </Box>
@@ -188,6 +222,11 @@ export default function KeystoreViewerTool(): JSX.Element {
                     <Box component="summary" sx={{ cursor: "pointer", py: 0.5 }}>
                       {entry.certificates.length > 1 ? `Certificate ${i + 1}: ` : ""}
                       {commonName}
+                      {certificate.info.extensions.some((e) => e.unreadable) && (
+                        <Typography component="span" variant="caption" color="warning.main" sx={{ ml: 1 }}>
+                          (some extensions could not be decoded)
+                        </Typography>
+                      )}
                       <Typography component="span" variant="caption" color={status === "valid" ? "text.secondary" : "error"} sx={{ ml: 1 }}>
                         {status === "valid" ? `valid until ${certificate.info.notAfter.toISOString().slice(0, 10)}` : status === "expired" ? "expired" : "not valid yet"}
                       </Typography>

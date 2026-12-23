@@ -18,6 +18,7 @@ import { Alert, Box, Button, Stack } from "@wso2/oxygen-ui";
 import type { JSX } from "react";
 import DetailSection from "@features/csm-tools/components/DetailSection";
 import { keyText, nameRows } from "@features/csm-tools/utils/certView";
+import UnreadableExtensionsAlert, { UNREADABLE_VALUE } from "@features/csm-tools/components/UnreadableExtensionsAlert";
 import ToolPanel from "@features/csm-tools/components/ToolPanel";
 import ToolTextField from "@features/csm-tools/components/ToolTextField";
 import { useAsyncTransform } from "@features/csm-tools/hooks/useAsyncTransform";
@@ -60,10 +61,17 @@ export default function CsrDecoderTool(): JSX.Element {
           {csr.signatureValid === false && (
             <Alert severity="error">The request's signature does not verify: its content may have been altered.</Alert>
           )}
+          <UnreadableExtensionsAlert extensions={csr.requestedExtensions} />
           <DetailSection title="Subject" rows={nameRows(csr.subject)} />
           <DetailSection
             title="Subject alternative names"
-            rows={csr.subjectAltNames.length ? [{ label: `Names (${csr.subjectAltNames.length})`, value: csr.subjectAltNames, mono: true }] : []}
+            rows={
+              csr.requestedExtensions.some((e) => e.oid === "2.5.29.17" && e.unreadable)
+                ? [{ label: "Names", value: UNREADABLE_VALUE }]
+                : csr.subjectAltNames.length
+                  ? [{ label: `Names (${csr.subjectAltNames.length})`, value: csr.subjectAltNames, mono: true }]
+                  : []
+            }
           />
           <DetailSection
             title="Details"
@@ -78,7 +86,11 @@ export default function CsrDecoderTool(): JSX.Element {
             title="Requested extensions"
             rows={csr.requestedExtensions
               .filter((e) => e.oid !== "2.5.29.17")
-              .map((e) => ({ label: e.name, value: e.details.length ? e.details : "Present", mono: e.details.length > 0 }))}
+              .map((e) => ({
+                label: e.name,
+                value: e.unreadable ? UNREADABLE_VALUE : e.details.length ? e.details : "Present",
+                mono: !e.unreadable && e.details.length > 0,
+              }))}
           />
           <DetailSection title="Fingerprint" copyable rows={[{ label: "SHA-256", value: csr.sha256, mono: true }]} />
         </Stack>

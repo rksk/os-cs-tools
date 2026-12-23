@@ -14,9 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { describe, expect, it } from "vitest";
-import { base64ToBytes } from "./asn1";
-import { readKeystore } from "./keystore";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { base64ToBytes, concatBytes } from "./asn1";
+import { MAX_SAFE_CONTAINERS, MAX_TOTAL_ITERATIONS, readKeystore } from "./keystore";
 import {
   AES_P12_BASE64,
   JDK_P12_BASE64,
@@ -136,5 +136,114 @@ describe("readKeystore: other input", () => {
     expect(await readKeystore(new Uint8Array(10 * 1024 * 1024 + 1), "")).toEqual({ ok: false, error: expect.stringMatching(/larger than 10 MB/) });
     const damaged = bytes(PLAIN_P12_BASE64).slice(0, 200);
     expect(await readKeystore(damaged, "x")).toMatchObject({ ok: false });
+  });
+});
+
+describe("readKeystore: PKCS#12 work limits", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const hex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g) ?? [], (b) => parseInt(b, 16));
+  const tlv = (tag: number, ...parts: Uint8Array[]): Uint8Array => {
+    const body = concatBytes(...parts);
+    if (body.length < 0x80) return concatBytes(Uint8Array.of(tag, body.length), body);
+    return concatBytes(Uint8Array.of(tag, 0x82, body.length >> 8, body.length & 0xff), body);
+  };
+  const integer = (value: number): Uint8Array => {
+    const bytes: number[] = [];
+    for (let n = value; n > 0; n = Math.floor(n / 256)) bytes.unshift(n % 256);
+    if (bytes.length === 0 || bytes[0] & 0x80) bytes.unshift(0);
+    return tlv(0x02, Uint8Array.from(bytes));
+  };
+  const PASSWORD = "pw-test";
+  const SALT = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+  const IV = Uint8Array.from({ length: 16 }, (_, i) => 100 + i);
+
+  /** An EncryptedData container holding an empty SafeContents, written with PBES2 (PBKDF2-SHA256 + AES-256-CBC). */
+  async function encryptedContainer(iterations: number): Promise<Uint8Array> {
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(PASSWORD), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: SALT, iterations, hash: "SHA-256" }, base, { name: "AES-CBC", length: 256 }, false, ["encrypt"]);
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv: IV }, key, new Uint8Array(hex("3000"))));
+    const algorithm = tlv(
+      0x30,
+      hex("06092a864886f70d01050d"),
+      tlv(
+        0x30,
+        tlv(0x30, hex("06092a864886f70d01050c"), tlv(0x30, tlv(0x04, SALT), integer(iterations), tlv(0x30, hex("06082a864886f70d0209")))),
+        tlv(0x30, hex("060960864801650304012a"), tlv(0x04, IV)),
+      ),
+    );
+    const encryptedContent = tlv(0x30, hex("06092a864886f70d010701"), algorithm, tlv(0x80, cipher));
+    return tlv(0x30, hex("06092a864886f70d010706"), tlv(0xa0, tlv(0x30, hex("020100"), encryptedContent)));
+  }
+
+  /** A PKCS#12 file with no MAC and the given containers. */
+  const pfx = (containers: Uint8Array[]): Uint8Array =>
+    tlv(0x30, hex("020103"), tlv(0x30, hex("06092a864886f70d010701"), tlv(0xa0, tlv(0x04, tlv(0x30, ...containers)))));
+
+  it("reads a file whose containers fit the budget", async () => {
+    const result = await readKeystore(pfx([await encryptedContainer(1000), await encryptedContainer(1000)]), PASSWORD);
+    expect(result).toEqual({ ok: true, value: { format: "PKCS#12", entries: [], passwordChecked: false } });
+  });
+
+  it("refuses a file whose containers together exceed the total iteration budget", async () => {
+    // Each container is under the per-item cap, but 15 of them are over the total.
+    const each = Math.floor(MAX_TOTAL_ITERATIONS / 14);
+    const container = await encryptedContainer(each);
+    const deriveKey = vi.spyOn(crypto.subtle, "deriveKey");
+    const result = await readKeystore(pfx(Array.from({ length: 15 }, () => container)), PASSWORD);
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/more key-derivation work in total/) });
+    // The 15th is refused before it is derived.
+    expect(deriveKey).toHaveBeenCalledTimes(14);
+    deriveKey.mockRestore();
+  });
+
+  it("refuses more safe containers than the cap", async () => {
+    const result = await readKeystore(pfx(Array.from({ length: MAX_SAFE_CONTAINERS + 1 }, () => tlv(0x30, hex("06092a864886f70d010701"), tlv(0xa0, tlv(0x04, hex("3000")))))), PASSWORD);
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/more than 16 safe containers/) });
+    const atCap = await readKeystore(pfx(Array.from({ length: MAX_SAFE_CONTAINERS }, () => tlv(0x30, hex("06092a864886f70d010701"), tlv(0xa0, tlv(0x04, hex("3000")))))), PASSWORD);
+    expect(atCap.ok).toBe(true);
+  });
+
+  it("stops before doing any work when already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const file = pfx([await encryptedContainer(1000)]);
+    const deriveKey = vi.spyOn(crypto.subtle, "deriveKey");
+    const result = await readKeystore(file, PASSWORD, controller.signal);
+    expect(result).toEqual({ ok: false, error: "Opening the keystore was cancelled." });
+    expect(deriveKey).not.toHaveBeenCalled();
+    deriveKey.mockRestore();
+  });
+
+  it("stops a long container derivation sequence when aborted part-way", async () => {
+    const container = await encryptedContainer(1000);
+    const controller = new AbortController();
+    const original = crypto.subtle.deriveKey.bind(crypto.subtle);
+    const deriveKey = vi.spyOn(crypto.subtle, "deriveKey").mockImplementation(((...args: Parameters<typeof original>) => {
+      controller.abort();
+      return original(...args);
+    }) as typeof original);
+    const result = await readKeystore(pfx(Array.from({ length: 8 }, () => container)), PASSWORD, controller.signal);
+    expect(result).toEqual({ ok: false, error: "Opening the keystore was cancelled." });
+    expect(deriveKey).toHaveBeenCalledTimes(1);
+    deriveKey.mockRestore();
+  });
+
+  it("stops the MAC key derivation loop when aborted", async () => {
+    const controller = new AbortController();
+    const original = crypto.subtle.digest.bind(crypto.subtle);
+    let calls = 0;
+    const digest = vi.spyOn(crypto.subtle, "digest").mockImplementation(((...args: Parameters<typeof original>) => {
+      calls += 1;
+      if (calls === 10) controller.abort();
+      return original(...args);
+    }) as typeof original);
+    const result = await readKeystore(bytes(JDK_P12_BASE64), STORE_PASSWORD, controller.signal);
+    expect(result).toEqual({ ok: false, error: "Opening the keystore was cancelled." });
+    // The file's MAC asks for 100000 iterations; it stopped almost at once.
+    expect(calls).toBeLessThan(50);
+    digest.mockRestore();
   });
 });
