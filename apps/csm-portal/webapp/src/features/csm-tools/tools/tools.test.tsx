@@ -20,6 +20,24 @@ import SamlDecodeTool from "./SamlDecodeTool";
 import TimestampTool from "./TimestampTool";
 import UuidTool from "./UuidTool";
 import XmlBeautifyTool from "./XmlBeautifyTool";
+import CertificateDecoderTool from "./CertificateDecoderTool";
+import CsrDecoderTool from "./CsrDecoderTool";
+import CsrGeneratorTool from "./CsrGeneratorTool";
+import KeystoreViewerTool from "./KeystoreViewerTool";
+import SubnetCalculatorTool from "./SubnetCalculatorTool";
+import TimeZoneTool from "./TimeZoneTool";
+import YamlTool from "./YamlTool";
+import { base64ToBytes, pemBlocks, toPem } from "@features/csm-tools/utils/asn1";
+import {
+  AES_P12_BASE64,
+  EC_CSR_PEM,
+  EXPIRED_CERT_PEM,
+  LEGACY_P12_BASE64,
+  RSA_CERT_PEM,
+  RSA_CSR_PEM,
+  STORE_PASSWORD,
+  TRUST_JKS_BASE64,
+} from "@features/csm-tools/utils/testFixtures";
 
 // Nothing a tool is given may leave the page, be stored or be logged. The spies
 // are made fresh for every test: restoring them after one test would leave the
@@ -626,5 +644,270 @@ describe("Image Editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled());
     expect(prompt).not.toHaveBeenCalled();
+  });
+});
+
+describe("Certificate Decoder", () => {
+  beforeEach(() => {
+    // The fixtures are valid from 2026-12-23 for a hundred years; pin the clock so the banner never depends on today.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("decodes a pasted certificate: banner, names, SANs, usage and fingerprints", async () => {
+    render(<CertificateDecoderTool />);
+    expect(screen.getByText("Decoded locally in your browser")).toBeInTheDocument();
+    type("Certificate (PEM or Base64 DER)", RSA_CERT_PEM);
+    expect(await screen.findByText(/^Within its validity period: not expired, valid until \w{3}, 29 Nov 2126/)).toBeInTheDocument();
+    const cert = screen.getByRole("region", { name: "Certificate" });
+    expect(within(cert).getAllByText("Common name")[0].nextElementSibling).toHaveTextContent("example.test");
+    expect(within(cert).getByText("DNS:www.example.test")).toBeInTheDocument();
+    expect(within(cert).getByText("IP:192.0.2.10")).toBeInTheDocument();
+    expect(within(cert).getByText("TLS Server Authentication")).toBeInTheDocument();
+    expect(within(cert).getByText("Self-signed: the subject and issuer are the same.")).toBeInTheDocument();
+    expect(
+      within(cert).getByText("29:DB:C2:6F:BD:EE:79:E6:7E:E7:BE:32:5C:DB:3E:E7:A4:CD:91:AD"),
+    ).toBeInTheDocument();
+    expect(within(cert).getByRole("button", { name: "Copy SHA-256" })).toBeInTheDocument();
+    expectNothingLeft();
+  });
+
+  it("says a certificate is expired, and shows every certificate of a bundle", async () => {
+    render(<CertificateDecoderTool />);
+    type("Certificate (PEM or Base64 DER)", `${EXPIRED_CERT_PEM}\n${RSA_CERT_PEM}`);
+    expect(await screen.findByText(/^Expired on Thu, 02 Jan 2020/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Certificate 1 of 2" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Certificate 2 of 2" })).toBeInTheDocument();
+  });
+
+  it("refuses a private key and reports malformed input", async () => {
+    render(<CertificateDecoderTool />);
+    type("Certificate (PEM or Base64 DER)", "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/private key/);
+    expect(screen.queryByRole("region", { name: "Certificate" })).not.toBeInTheDocument();
+    type("Certificate (PEM or Base64 DER)", "***");
+    expect(await screen.findByText(/Invalid Base64/)).toBeInTheDocument();
+    expectNothingLeft();
+  });
+
+  it("reads a DER file chosen with the file button, and clears", async () => {
+    render(<CertificateDecoderTool />);
+    const der = pemBlocks(RSA_CERT_PEM)[0].der;
+    const file = new File([new Uint8Array(der)], "example.der");
+    fireEvent.change(screen.getByLabelText("Choose certificate file"), { target: { files: [file] } });
+    expect(await screen.findByRole("region", { name: "Certificate" })).toBeInTheDocument();
+    expect((screen.getByLabelText("Certificate (PEM or Base64 DER)") as HTMLTextAreaElement).value).toBe(RSA_CERT_PEM);
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByLabelText("Certificate (PEM or Base64 DER)")).toHaveValue("");
+    expect(screen.queryByRole("region", { name: "Certificate" })).not.toBeInTheDocument();
+    expectNothingLeft();
+  });
+
+  it("reads a PEM file dropped on the drop zone and refuses an oversize file", async () => {
+    render(<CertificateDecoderTool />);
+    const zone = screen.getByText("Or drop a certificate file here").closest("div") as HTMLElement;
+    fireEvent.drop(zone, { dataTransfer: { files: [new File([RSA_CERT_PEM], "example.pem")] } });
+    expect(await screen.findByRole("region", { name: "Certificate" })).toBeInTheDocument();
+    const big = new File([new Uint8Array(1024 * 1024 + 1)], "big.der");
+    fireEvent.change(screen.getByLabelText("Choose certificate file"), { target: { files: [big] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/larger than 1 MB/);
+  });
+});
+
+describe("CSR Decoder", () => {
+  it("decodes a request and reports that its own signature verifies", async () => {
+    render(<CsrDecoderTool />);
+    type("Certificate request (PEM or Base64 DER)", RSA_CSR_PEM);
+    const region = await screen.findByRole("region", { name: "Decoded request" });
+    expect(within(region).getByText("DNS:www.example.test")).toBeInTheDocument();
+    expect(within(region).getByText("RSA (2048 bits)")).toBeInTheDocument();
+    expect(within(region).getByText(/^valid: the request was signed by the key it contains/)).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Copy SHA-256" })).toBeInTheDocument();
+    type("Certificate request (PEM or Base64 DER)", EC_CSR_PEM);
+    await waitFor(() => expect(screen.getByText("ECDSA with SHA-384")).toBeInTheDocument());
+    expectNothingLeft();
+  });
+
+  it("warns when the signature does not verify, and rejects a certificate pasted by mistake", async () => {
+    render(<CsrDecoderTool />);
+    const der = new Uint8Array(pemBlocks(EC_CSR_PEM)[0].der);
+    der[new TextDecoder("latin1").decode(der).indexOf("Example Org")] = "X".charCodeAt(0);
+    type("Certificate request (PEM or Base64 DER)", toPem(der, "CERTIFICATE REQUEST"));
+    expect(await screen.findByText(/signature does not verify/)).toBeInTheDocument();
+    type("Certificate request (PEM or Base64 DER)", RSA_CERT_PEM);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/No certificate request found/);
+  });
+});
+
+describe("CSR Generator", () => {
+  it("makes a request and key, warns about the key, and wipes both on Clear", async () => {
+    render(<CsrGeneratorTool />);
+    fireEvent.click(screen.getByRole("button", { name: "Generate CSR" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Common name (CN) is required.");
+
+    type(/Common name \(CN\)/, "gen.example.test");
+    type("Organization (O)", "Example Org");
+    type("Country (C)", "us");
+    type("Subject alternative names", "gen.example.test, 192.0.2.8");
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Key type" }));
+    fireEvent.click(await screen.findByRole("option", { name: "EC P-256" }));
+    fireEvent.click(screen.getByRole("button", { name: "Generate CSR" }));
+    const csr = (await screen.findByLabelText("Certificate signing request (PEM)")) as HTMLTextAreaElement;
+    expect(csr.value).toMatch(/^-----BEGIN CERTIFICATE REQUEST-----/);
+    expect((screen.getByLabelText("Private key (PKCS#8 PEM)") as HTMLTextAreaElement).value).toMatch(/^-----BEGIN PRIVATE KEY-----/);
+    expect(screen.getByText(/exists only in this browser tab/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy private key" })).toBeEnabled();
+    expectNothingLeft();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByLabelText("Private key (PKCS#8 PEM)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Certificate signing request (PEM)")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Common name \(CN\)/)).toHaveValue("");
+  });
+
+  it("reports a bad country code or address before making a key", async () => {
+    render(<CsrGeneratorTool />);
+    type(/Common name \(CN\)/, "gen.example.test");
+    type("Country (C)", "USA");
+    fireEvent.click(screen.getByRole("button", { name: "Generate CSR" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Country must be a two-letter code such as US.");
+    expect(screen.queryByLabelText("Private key (PKCS#8 PEM)")).not.toBeInTheDocument();
+  });
+});
+
+describe("YAML Linter / Formatter", () => {
+  const output = (): HTMLTextAreaElement => screen.getByLabelText(/^(Result|Output)/) as HTMLTextAreaElement;
+
+  it("validates, and names the line of a problem", () => {
+    render(<YamlTool />);
+    type("Input (YAML)", "a: 1\nb:\n  - x\n");
+    expect(output().value).toBe("Valid YAML: 1 document.\nTop level: a mapping with 2 keys");
+    type("Input (YAML)", "a: 1\na: 2");
+    expect(screen.getByRole("alert")).toHaveTextContent('Line 2: Duplicate key "a".');
+    type("Input (YAML)", "a: &x 1");
+    expect(screen.getByRole("alert")).toHaveTextContent("Line 1: Anchors and aliases are not supported.");
+    expectNothingLeft();
+  });
+
+  it("beautifies with a chosen indent and converts both ways", () => {
+    render(<YamlTool />);
+    type("Input (YAML)", "a:\n      b: 1\n      # note\n      c: [1, 2]\n");
+    fireEvent.click(screen.getByRole("button", { name: "Beautify" }));
+    expect(output().value).toBe("a:\n  b: 1\n  # note\n  c: [1, 2]\n");
+    fireEvent.click(screen.getByRole("button", { name: "YAML to JSON" }));
+    expect(output().value).toBe('{\n  "a": {\n    "b": 1,\n    "c": [\n      1,\n      2\n    ]\n  }\n}');
+    fireEvent.click(screen.getByRole("button", { name: "JSON to YAML" }));
+    type("Input (JSON)", '{"a":{"b":[1,{"c":"yes"}]}}');
+    expect(output().value).toBe('a:\n  b:\n    - 1\n    - c: "yes"');
+    type("Input (JSON)", "{oops");
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Invalid JSON: /);
+    expectNothingLeft();
+  });
+});
+
+describe("Subnet Calculator", () => {
+  it("fills in the subnet from CIDR or a mask and reports mistakes", () => {
+    render(<SubnetCalculatorTool />);
+    type("IPv4 address", "192.0.2.10/26");
+    const rows = screen.getByLabelText("Subnet details");
+    expect(within(rows).getByText("192.0.2.0/26")).toBeInTheDocument();
+    expect(within(rows).getByText("192.0.2.63")).toBeInTheDocument();
+    expect(within(rows).getByText("62")).toBeInTheDocument();
+    type("IPv4 address", "192.0.2.10");
+    expect(screen.getByRole("alert")).toHaveTextContent(/Enter a prefix length/);
+    type("Prefix length or subnet mask", "255.255.255.128");
+    expect(within(screen.getByLabelText("Subnet details")).getByText("0.0.0.127")).toBeInTheDocument();
+    type("IPv4 address", "999.1.1.1");
+    expect(screen.getByRole("alert")).toHaveTextContent(/valid IPv4 address/);
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expectNothingLeft();
+  });
+});
+
+describe("Time Zone Converter", () => {
+  it("shows one instant in several zones, adds a preset and removes a row", async () => {
+    render(<TimeZoneTool />);
+    // Make the source zone UTC so the expected times do not depend on where the test runs.
+    const source = screen.getByLabelText("In this time zone");
+    fireEvent.change(source, { target: { value: "UTC" } });
+    fireEvent.click(await screen.findByRole("option", { name: "UTC" }));
+    type("Date and time", "2023-11-14T22:13");
+    const table = screen.getByRole("table", { name: "Converted times" });
+    const row = (zone: string): HTMLElement => within(table).getByRole("rowheader", { name: new RegExp(`^${zone}`) }).closest("tr") as HTMLElement;
+    expect(within(row("Asia/Kolkata")).getByText("03:43")).toBeInTheDocument();
+    expect(within(row("Asia/Kolkata")).getByText("+1 day")).toBeInTheDocument();
+    expect(within(row("Asia/Kolkata")).getByText("UTC+05:30")).toBeInTheDocument();
+    expect(within(row("America/New_York")).getByText("17:13")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sri Lanka" }));
+    expect(within(row("Asia/Colombo")).getByText("03:43")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sri Lanka" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Asia/Colombo" }));
+    expect(within(table).queryByRole("rowheader", { name: /Asia\/Colombo/ })).not.toBeInTheDocument();
+
+    type("Date and time", "");
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a complete date and time.");
+    expectNothingLeft();
+  });
+});
+
+describe("Keystore Viewer", () => {
+  const fileOf = (base64: string, name: string): File => new File([new Uint8Array(base64ToBytes(base64) as Uint8Array)], name);
+  const choose = (file: File): void => {
+    fireEvent.change(screen.getByLabelText("Choose keystore file"), { target: { files: [file] } });
+  };
+
+  it("lists a JKS truststore after checking the password, and wipes everything on Clear", async () => {
+    render(<KeystoreViewerTool />);
+    expect(screen.getByRole("button", { name: "Open keystore" })).toBeDisabled();
+    choose(fileOf(TRUST_JKS_BASE64, "trust.jks"));
+    expect(await screen.findByText("Selected: trust.jks")).toBeInTheDocument();
+    expect(screen.getByLabelText("Store password")).toHaveAttribute("type", "password");
+    type("Store password", STORE_PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Open keystore" }));
+    expect(await screen.findByText(/^JKS keystore: 2 entries, 2 certificates\./)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Entry example-cert" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Entry example-root" })).toBeInTheDocument();
+    expect(screen.queryByText(/No password was checked/)).not.toBeInTheDocument();
+    expectNothingLeft();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByLabelText("Store password")).toHaveValue("");
+    expect(screen.queryByRole("region", { name: "Keystore contents" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open keystore" })).toBeDisabled();
+  });
+
+  it("rejects a wrong password and explains a legacy PKCS#12 file", async () => {
+    render(<KeystoreViewerTool />);
+    choose(fileOf(AES_P12_BASE64, "store.p12"));
+    await screen.findByText("Selected: store.p12");
+    type("Store password", "nope-wrong");
+    fireEvent.click(screen.getByRole("button", { name: "Open keystore" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wrong password, or the file has been modified.");
+
+    type("Store password", STORE_PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Open keystore" }));
+    expect(await screen.findByText("PKCS#12 keystore: 2 entries, 2 certificates, 1 private key (not shown).")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    choose(fileOf(LEGACY_P12_BASE64, "legacy.p12"));
+    await screen.findByText("Selected: legacy.p12");
+    fireEvent.click(screen.getByRole("button", { name: "Open keystore" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/legacy cipher \(3DES or RC2\)/);
+    expect(screen.queryByRole("region", { name: "Keystore contents" })).not.toBeInTheDocument();
+  });
+
+  it("wipes the file bytes when the tool is closed", async () => {
+    const fill = vi.spyOn(Uint8Array.prototype, "fill");
+    const { unmount } = render(<KeystoreViewerTool />);
+    choose(fileOf(TRUST_JKS_BASE64, "trust.jks"));
+    await screen.findByText("Selected: trust.jks");
+    fill.mockClear();
+    unmount();
+    expect(fill).toHaveBeenCalledWith(0);
   });
 });

@@ -1,0 +1,137 @@
+// Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+import { describe, expect, it } from "vitest";
+import { pemBlocks, toPem } from "./asn1";
+import { decodeCsr, generateCsr, type CsrOptions } from "./csr";
+import { EC_CSR_PEM, RSA_CERT_PEM, RSA_CSR_PEM } from "./testFixtures";
+
+const BASE: CsrOptions = {
+  commonName: "csr.example.test",
+  organization: "Example Org",
+  organizationalUnit: "",
+  locality: "",
+  state: "",
+  country: "us",
+  email: "jane.doe@example.com",
+  subjectAltNames: ["csr.example.test", "192.0.2.7", "2001:db8::1", "jane.doe@example.com", "https://csr.example.test/id"],
+  key: "ec-p256",
+  hash: "SHA-256",
+};
+
+describe("decodeCsr", () => {
+  it("reads an RSA request made by openssl, with its SANs and a valid signature", async () => {
+    const result = await decodeCsr(RSA_CSR_PEM);
+    if (!result.ok) throw new Error(result.error);
+    const csr = result.value;
+    expect(csr.version).toBe(1);
+    expect(csr.subjectText).toContain("CN=example.test");
+    expect(csr.subjectText).toContain("emailAddress=jane.doe@example.com");
+    expect(csr.publicKey).toEqual({ algorithm: "RSA", sizeBits: 2048 });
+    expect(csr.signatureAlgorithm).toBe("SHA-256 with RSA");
+    expect(csr.subjectAltNames).toEqual([
+      "DNS:example.test",
+      "DNS:www.example.test",
+      "IP:192.0.2.10",
+      "email:jane.doe@example.com",
+      "URI:https://example.test/id",
+    ]);
+    expect(csr.requestedExtensions.map((e) => e.name)).toContain("Key Usage");
+    expect(csr.signatureValid).toBe(true);
+    expect(csr.sha256).toMatch(/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+  });
+
+  it("reads an EC request signed with SHA-384 and checks that signature too", async () => {
+    const result = await decodeCsr(EC_CSR_PEM);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.publicKey).toEqual({ algorithm: "EC", curve: "P-256 (prime256v1)", sizeBits: 256 });
+    expect(result.value.signatureAlgorithm).toBe("ECDSA with SHA-384");
+    expect(result.value.subjectAltNames).toEqual(["DNS:ec.example.test", "DNS:alt.example.test"]);
+    expect(result.value.signatureValid).toBe(true);
+  });
+
+  it("reports a request whose content was altered as having a bad signature", async () => {
+    const der = new Uint8Array(pemBlocks(EC_CSR_PEM)[0].der);
+    const at = new TextDecoder("latin1").decode(der).indexOf("Example Org");
+    expect(at).toBeGreaterThan(0);
+    der[at] = "X".charCodeAt(0);
+    const result = await decodeCsr(toPem(der, "CERTIFICATE REQUEST"));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.subjectText).toContain("O=Xxample Org");
+    expect(result.value.signatureValid).toBe(false);
+  });
+
+  it("rejects a certificate, a private key and garbage", async () => {
+    expect(await decodeCsr(RSA_CERT_PEM)).toEqual({ ok: false, error: expect.stringMatching(/No certificate request found/) });
+    expect(await decodeCsr("-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----")).toEqual({
+      ok: false,
+      error: expect.stringMatching(/private key/),
+    });
+    expect(await decodeCsr("AQIDBA==")).toEqual({ ok: false, error: expect.stringMatching(/^Could not read the request/) });
+  });
+});
+
+describe("generateCsr", () => {
+  it("makes an EC request that decodes with the subject, SANs and a valid signature", async () => {
+    const result = await generateCsr(BASE);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.csrPem).toMatch(/^-----BEGIN CERTIFICATE REQUEST-----\n/);
+    expect(result.value.privateKeyPem).toMatch(/^-----BEGIN PRIVATE KEY-----\n/);
+    const decoded = await decodeCsr(result.value.csrPem);
+    if (!decoded.ok) throw new Error(decoded.error);
+    expect(decoded.value.subjectText).toBe("C=US, O=Example Org, CN=csr.example.test, emailAddress=jane.doe@example.com");
+    expect(decoded.value.subjectAltNames).toEqual([
+      "DNS:csr.example.test",
+      "IP:192.0.2.7",
+      "IP:2001:db8:0:0:0:0:0:1",
+      "email:jane.doe@example.com",
+      "URI:https://csr.example.test/id",
+    ]);
+    expect(decoded.value.publicKey.algorithm).toBe("EC");
+    expect(decoded.value.signatureAlgorithm).toBe("ECDSA with SHA-256");
+    expect(decoded.value.signatureValid).toBe(true);
+  });
+
+  it("makes an RSA request with the chosen hash and no SANs", async () => {
+    const result = await generateCsr({ ...BASE, key: "rsa-2048", hash: "SHA-384", subjectAltNames: [], organization: "", email: "" });
+    if (!result.ok) throw new Error(result.error);
+    const decoded = await decodeCsr(result.value.csrPem);
+    if (!decoded.ok) throw new Error(decoded.error);
+    expect(decoded.value.subjectText).toBe("C=US, CN=csr.example.test");
+    expect(decoded.value.publicKey).toEqual({ algorithm: "RSA", sizeBits: 2048 });
+    expect(decoded.value.signatureAlgorithm).toBe("SHA-384 with RSA");
+    expect(decoded.value.subjectAltNames).toEqual([]);
+    expect(decoded.value.signatureValid).toBe(true);
+  });
+
+  it("supports P-384 and P-521 keys", async () => {
+    for (const [key, hash] of [["ec-p384", "SHA-384"], ["ec-p521", "SHA-512"]] as const) {
+      const result = await generateCsr({ ...BASE, key, hash });
+      if (!result.ok) throw new Error(result.error);
+      const decoded = await decodeCsr(result.value.csrPem);
+      expect(decoded.ok && decoded.value.signatureValid).toBe(true);
+    }
+  });
+
+  it("validates the fields before making a key", async () => {
+    expect(await generateCsr({ ...BASE, commonName: "  " })).toEqual({ ok: false, error: "Common name (CN) is required." });
+    expect(await generateCsr({ ...BASE, country: "USA" })).toEqual({ ok: false, error: "Country must be a two-letter code such as US." });
+    expect(await generateCsr({ ...BASE, email: "nope" })).toEqual({ ok: false, error: expect.stringMatching(/^Email must be/) });
+    expect(await generateCsr({ ...BASE, commonName: "bad\nname" })).toEqual({ ok: false, error: "Common name contains a control character." });
+    expect(await generateCsr({ ...BASE, subjectAltNames: ["bad name!"] })).toEqual({ ok: false, error: expect.stringMatching(/is not a valid DNS name/) });
+    expect(await generateCsr({ ...BASE, subjectAltNames: ["münchen.example"] })).toEqual({ ok: false, error: expect.stringMatching(/punycode/) });
+  });
+});

@@ -14,7 +14,33 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Binary, Braces, ChartColumn, Clock, Code, Dices, FileCode, GitCompare, Globe, Hash, Image, KeyRound, Link, Lock, Regex, ShieldCheck, Shuffle, type LucideIcon } from "@wso2/oxygen-ui-icons-react";
+import {
+  Binary,
+  Braces,
+  ChartColumn,
+  Clock,
+  Code,
+  Dices,
+  Earth,
+  FileBadge,
+  FileCode,
+  FileKey,
+  GitCompare,
+  Globe,
+  Hash,
+  Image,
+  KeyRound,
+  KeySquare,
+  Link,
+  ListTree,
+  Lock,
+  Network,
+  Regex,
+  ShieldCheck,
+  Shuffle,
+  Vault,
+  type LucideIcon,
+} from "@wso2/oxygen-ui-icons-react";
 import {
   lazy,
   type ComponentType,
@@ -135,6 +161,22 @@ export const TOOLS: ReadonlyArray<ToolDefinition> = [
     component: lazy(() => import("./tools/SamlDecodeTool")),
   },
   {
+    id: "certificate-decoder",
+    label: "Certificate Decoder",
+    group: "encode-decode",
+    description: "Read an X.509 certificate from PEM, Base64 or a file: names, dates, keys and fingerprints.",
+    icon: FileBadge,
+    component: lazy(() => import("./tools/CertificateDecoderTool")),
+  },
+  {
+    id: "csr-decoder",
+    label: "CSR Decoder",
+    group: "encode-decode",
+    description: "Read a certificate signing request and check its own signature.",
+    icon: FileKey,
+    component: lazy(() => import("./tools/CsrDecoderTool")),
+  },
+  {
     id: "json-beautify",
     label: "JSON Beautify",
     group: "format",
@@ -149,6 +191,14 @@ export const TOOLS: ReadonlyArray<ToolDefinition> = [
     description: "Format XML with clean indentation.",
     icon: FileCode,
     component: lazy(() => import("./tools/XmlBeautifyTool")),
+  },
+  {
+    id: "yaml",
+    label: "YAML Linter / Formatter",
+    group: "format",
+    description: "Check YAML, re-indent it, or convert it to and from JSON.",
+    icon: ListTree,
+    component: lazy(() => import("./tools/YamlTool")),
   },
   {
     id: "hash",
@@ -173,6 +223,14 @@ export const TOOLS: ReadonlyArray<ToolDefinition> = [
     description: "Generate one or more random version 4 UUIDs.",
     icon: Dices,
     component: lazy(() => import("./tools/UuidTool")),
+  },
+  {
+    id: "csr-generator",
+    label: "CSR Generator",
+    group: "generate",
+    description: "Make a key pair and a certificate signing request in the browser.",
+    icon: KeySquare,
+    component: lazy(() => import("./tools/CsrGeneratorTool")),
   },
   {
     id: "regex",
@@ -229,6 +287,30 @@ export const TOOLS: ReadonlyArray<ToolDefinition> = [
     description: "Draw a bar, line, area or pie chart from pasted data and download it.",
     icon: ChartColumn,
     component: lazy(() => import("./tools/ChartDesignerTool")),
+  },
+  {
+    id: "time-zone",
+    label: "Time Zone Converter",
+    group: "utilities",
+    description: "Show one date and time in several time zones, with daylight saving.",
+    icon: Earth,
+    component: lazy(() => import("./tools/TimeZoneTool")),
+  },
+  {
+    id: "keystore",
+    label: "Keystore Viewer",
+    group: "utilities",
+    description: "List the aliases and certificates in a JKS or PKCS#12 file.",
+    icon: Vault,
+    component: lazy(() => import("./tools/KeystoreViewerTool")),
+  },
+  {
+    id: "subnet",
+    label: "Subnet Calculator",
+    group: "utilities",
+    description: "IPv4 network, broadcast, host range and masks from an address and prefix.",
+    icon: Network,
+    component: lazy(() => import("./tools/SubnetCalculatorTool")),
   },
 ];
 
