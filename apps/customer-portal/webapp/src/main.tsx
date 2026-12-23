@@ -28,3 +28,4 @@ createRoot(document.getElementById("root")!).render(
     <AppWithConfig />
   </React.StrictMode>,
 );
+// gate test: harmless comment
