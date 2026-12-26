@@ -603,7 +603,7 @@ func TestUserService_GetUser(t *testing.T) {
 			},
 			// getUserProjectAccess left nil: calling it panics, proving it is skipped.
 		}
-		got, err := NewUserService(repo, nil, "").GetUser(context.Background(), userDetailTestID)
+		got, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), userDetailTestID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -621,7 +621,7 @@ func TestUserService_GetUser(t *testing.T) {
 				return access, nil
 			},
 		}
-		got, err := NewUserService(repo, nil, "").GetUser(context.Background(), userDetailTestID)
+		got, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), userDetailTestID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -640,7 +640,7 @@ func TestUserService_GetUser(t *testing.T) {
 				return access, nil
 			},
 		}
-		got, err := NewUserService(repo, nil, "").GetUser(context.Background(), userDetailTestID)
+		got, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), userDetailTestID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -659,7 +659,7 @@ func TestUserService_GetUser(t *testing.T) {
 				return access, nil
 			},
 		}
-		got, err := NewUserService(repo, nil, "").GetUser(context.Background(), userDetailTestID)
+		got, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), userDetailTestID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -674,7 +674,7 @@ func TestUserService_GetUser(t *testing.T) {
 			getUserDetail: func(context.Context, string) (domain.UserDetail, error) { return noEmail, nil },
 			// getUserProjectAccess left nil: calling it panics, proving it is skipped.
 		}
-		got, err := NewUserService(repo, nil, "").GetUser(context.Background(), userDetailTestID)
+		got, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), userDetailTestID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -684,7 +684,7 @@ func TestUserService_GetUser(t *testing.T) {
 	})
 
 	t.Run("malformed id is a validation error and never reaches the repository", func(t *testing.T) {
-		_, err := NewUserService(stubUserRepo{}, nil, "").GetUser(context.Background(), "not-a-uuid")
+		_, err := NewUserService(stubUserRepo{}, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), "not-a-uuid")
 		var ve *apierror.ValidationError
 		if !errors.As(err, &ve) {
 			t.Fatalf("err = %v, want ValidationError", err)
@@ -695,7 +695,7 @@ func TestUserService_GetUser(t *testing.T) {
 		repo := stubUserRepo{getUserDetail: func(context.Context, string) (domain.UserDetail, error) {
 			return domain.UserDetail{}, &apierror.NotFoundError{Msg: "no user"}
 		}}
-		_, err := NewUserService(repo, nil, "").GetUser(context.Background(), userDetailTestID)
+		_, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), userDetailTestID)
 		var nf *apierror.NotFoundError
 		if !errors.As(err, &nf) {
 			t.Fatalf("err = %v, want NotFoundError", err)
@@ -708,7 +708,7 @@ func TestUserService_GetUser(t *testing.T) {
 			getUserDetail: func(context.Context, string) (domain.UserDetail, error) { return staff, nil },
 			getUserRoles:  func(context.Context, string) ([]string, error) { return nil, boom },
 		}
-		if _, err := NewUserService(repo, nil, "").GetUser(context.Background(), userDetailTestID); !errors.Is(err, boom) {
+		if _, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").GetUser(context.Background(), userDetailTestID); !errors.Is(err, boom) {
 			t.Fatalf("err = %v, want %v", err, boom)
 		}
 	})
@@ -727,7 +727,7 @@ func TestUserService_CreateUser(t *testing.T) {
 			},
 		}
 		ctx := contextWithUserIDToken(fakeJWTWithEmail(t, "admin@example.com"))
-		got, err := NewUserService(repo, nil, "").CreateUser(ctx, validReq)
+		got, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, validReq)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -743,7 +743,7 @@ func TestUserService_CreateUser(t *testing.T) {
 	})
 
 	t.Run("requires a token, same as GetMe", func(t *testing.T) {
-		_, err := NewUserService(stubUserRepo{}, nil, "").CreateUser(contextWithUserIDToken(""), validReq)
+		_, err := NewUserService(stubUserRepo{}, alwaysUnrestrictedAccess{}, "").CreateUser(contextWithUserIDToken(""), validReq)
 		if _, ok := err.(*apierror.UnauthorizedError); !ok {
 			t.Fatalf("err = %v (%T), want *apierror.UnauthorizedError", err, err)
 		}
@@ -756,7 +756,7 @@ func TestUserService_CreateUser(t *testing.T) {
 			"malformed": {FirstName: "Jane", LastName: "Doe", Email: "not-an-email"},
 		} {
 			t.Run(name, func(t *testing.T) {
-				_, err := NewUserService(stubUserRepo{}, nil, "").CreateUser(ctx, req)
+				_, err := NewUserService(stubUserRepo{}, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, req)
 				if _, ok := err.(*apierror.ValidationError); !ok {
 					t.Fatalf("err = %v (%T), want *apierror.ValidationError", err, err)
 				}
@@ -766,7 +766,7 @@ func TestUserService_CreateUser(t *testing.T) {
 
 	t.Run("requires at least a first or last name", func(t *testing.T) {
 		ctx := contextWithUserIDToken(fakeJWTWithEmail(t, "admin@example.com"))
-		_, err := NewUserService(stubUserRepo{}, nil, "").CreateUser(ctx, domain.CreateUserRequest{Email: "jane.doe@example.com"})
+		_, err := NewUserService(stubUserRepo{}, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, domain.CreateUserRequest{Email: "jane.doe@example.com"})
 		if _, ok := err.(*apierror.ValidationError); !ok {
 			t.Fatalf("err = %v (%T), want *apierror.ValidationError", err, err)
 		}
@@ -777,7 +777,7 @@ func TestUserService_CreateUser(t *testing.T) {
 		for _, role := range []domain.UserRole{"internal", "admin", "Admin"} {
 			t.Run(string(role), func(t *testing.T) {
 				req := domain.CreateUserRequest{FirstName: "Jane", LastName: "Doe", Email: "jane.doe@example.com", Roles: []domain.UserRole{role}}
-				_, err := NewUserService(stubUserRepo{}, nil, "").CreateUser(ctx, req)
+				_, err := NewUserService(stubUserRepo{}, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, req)
 				if _, ok := err.(*apierror.ValidationError); !ok {
 					t.Fatalf("err = %v (%T), want *apierror.ValidationError", err, err)
 				}
@@ -793,7 +793,7 @@ func TestUserService_CreateUser(t *testing.T) {
 		}
 		ctx := contextWithUserIDToken(fakeJWTWithEmail(t, "admin@example.com"))
 		req := domain.CreateUserRequest{FirstName: "Jane", LastName: "Doe", Email: "jane.doe@wso2.com", Roles: []domain.UserRole{"internal"}}
-		if _, err := NewUserService(repo, nil, "").CreateUser(ctx, req); err != nil {
+		if _, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, req); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
@@ -806,7 +806,7 @@ func TestUserService_CreateUser(t *testing.T) {
 		}
 		ctx := contextWithUserIDToken(fakeJWTWithEmail(t, "admin@example.com"))
 		req := domain.CreateUserRequest{FirstName: "Jane", LastName: "Doe", Email: "jane.doe@example.com", Roles: []domain.UserRole{"agent"}}
-		if _, err := NewUserService(repo, nil, "").CreateUser(ctx, req); err != nil {
+		if _, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, req); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
@@ -816,7 +816,7 @@ func TestUserService_CreateUser(t *testing.T) {
 		for _, role := range []domain.UserRole{"external", "partner", "customer", "partner_admin", "customer_admin", "External"} {
 			t.Run(string(role), func(t *testing.T) {
 				req := domain.CreateUserRequest{FirstName: "Jane", LastName: "Doe", Email: "jane.doe@example.com", Roles: []domain.UserRole{role}}
-				_, err := NewUserService(stubUserRepo{}, nil, "").CreateUser(ctx, req)
+				_, err := NewUserService(stubUserRepo{}, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, req)
 				if _, ok := err.(*apierror.ValidationError); !ok {
 					t.Fatalf("err = %v (%T), want *apierror.ValidationError", err, err)
 				}
@@ -848,7 +848,6 @@ func TestUserService_CreateUser(t *testing.T) {
 	t.Run("systemProvisioned is ignored for a caller whose scope doesn't match the CSM-portal-backend shape", func(t *testing.T) {
 		for name, access := range map[string]AccessService{
 			"plain unrestricted (e.g. a pure M2M client id)": alwaysUnrestrictedAccess{},
-			"nil access (not wired up)":                      nil,
 		} {
 			t.Run(name, func(t *testing.T) {
 				var gotActor string
@@ -877,7 +876,7 @@ func TestUserService_CreateUser(t *testing.T) {
 			},
 		}
 		ctx := contextWithUserIDToken(fakeJWTWithEmail(t, "admin@example.com"))
-		_, err := NewUserService(repo, nil, "").CreateUser(ctx, validReq)
+		_, err := NewUserService(repo, alwaysUnrestrictedAccess{}, "").CreateUser(ctx, validReq)
 		ce, ok := err.(*apierror.ConflictError)
 		if !ok {
 			t.Fatalf("err = %v (%T), want *apierror.ConflictError", err, err)

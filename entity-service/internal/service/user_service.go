@@ -260,10 +260,25 @@ func NewUserService(repo repository.UserRepository, access AccessService, csmPor
 }
 
 // GetUser implements UserService.
+//
+// The record is read in full (loadUserDetail) and then narrowed to what the
+// caller may see (scopeUserDetail). The two steps are separate so the cache in
+// front of this service can store the full record and still apply the caller's
+// scope on every read, hit or miss.
 func (s *userService) GetUser(ctx context.Context, id string) (domain.UserDetail, error) {
 	if err := validateUUIDs("id", []string{id}); err != nil {
 		return domain.UserDetail{}, err
 	}
+	u, err := s.loadUserDetail(ctx, id)
+	if err != nil {
+		return domain.UserDetail{}, err
+	}
+	return s.scopeUserDetail(ctx, u)
+}
+
+// loadUserDetail reads the full record for id, independent of who is asking.
+// id must already be validated.
+func (s *userService) loadUserDetail(ctx context.Context, id string) (domain.UserDetail, error) {
 	u, err := s.repo.GetUserDetail(ctx, id)
 	if err != nil {
 		return domain.UserDetail{}, err
@@ -281,6 +296,48 @@ func (s *userService) GetUser(ctx context.Context, id string) (domain.UserDetail
 			return domain.UserDetail{}, err
 		}
 	}
+	return u, nil
+}
+
+// scopeUserDetail narrows a full record (see loadUserDetail) to what the
+// caller may read. An internal caller gets it unchanged. Any other caller gets
+// their own record, or the record of a user who is a registered contact on at
+// least one of the caller's own projects, in which case projectAccess lists
+// only those shared projects. Every other user is reported as not found, with
+// the same message as a missing id, so the answer does not tell the two apart.
+// The record passed in is never modified: it may be shared with a cache.
+func (s *userService) scopeUserDetail(ctx context.Context, u domain.UserDetail) (domain.UserDetail, error) {
+	if s.access == nil {
+		// No way to tell who is asking: never fall back to an unscoped read.
+		return domain.UserDetail{}, &apierror.ForbiddenError{Msg: "user lookup is not available"}
+	}
+	scope, err := s.access.ResolveScope(ctx)
+	if err != nil {
+		return domain.UserDetail{}, err
+	}
+	if scope.Unrestricted {
+		return u, nil
+	}
+	notFound := &apierror.NotFoundError{Msg: "no user found with id: " + u.ID}
+	if u.Email != "" && strings.EqualFold(u.Email, scope.ViewerEmail) {
+		return u, nil
+	}
+	shared := make([]domain.UserContactAccess, 0, len(u.ProjectAccess))
+	for _, a := range u.ProjectAccess {
+		if !a.GrantsCaseAccess {
+			continue
+		}
+		for _, pid := range scope.ProjectIDs {
+			if strings.EqualFold(pid, a.ProjectID) {
+				shared = append(shared, a)
+				break
+			}
+		}
+	}
+	if len(shared) == 0 {
+		return domain.UserDetail{}, notFound
+	}
+	u.ProjectAccess = shared
 	return u, nil
 }
 
@@ -694,6 +751,16 @@ func (s *userService) CreateUser(ctx context.Context, req domain.CreateUserReque
 	actor, err := emailFromJWT(token)
 	if err != nil {
 		return domain.User{}, &apierror.ValidationError{Msg: "x-user-id-token: " + err.Error()}
+	}
+
+	// Creating a user is user management: internal callers only. This is the
+	// route the portal backend uses to add a user and to create a staff user's
+	// own record on first sign-in; both arrive as an internal caller.
+	if s.access == nil {
+		return domain.User{}, &apierror.ForbiddenError{Msg: "creating users is not available"}
+	}
+	if err := RequireInternalCaller(ctx, s.access, "creating users is only available to internal services"); err != nil {
+		return domain.User{}, err
 	}
 
 	if err := validateEmail(req.Email); err != nil {

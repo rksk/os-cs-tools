@@ -4982,6 +4982,10 @@ paths:
         derives it from role membership rather than a plain settable column —
         granting `admin`/`internal` resolves to INTERNAL and is rejected with
         400 unless `email` is a `@example.com` address.
+
+
+        Internal callers only: an internal user or an internal service
+        credential. Any other caller is refused with 403.
       operationId: createUser
       tags: [Users]
       requestBody:
@@ -5011,6 +5015,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: x-user-id-token header is required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "The caller is not an internal caller."
           content:
             application/json:
               schema:
@@ -5049,6 +5059,12 @@ paths:
         has no lock-out, time zone or per-project notification data, so those fields are
         omitted rather than reported. A deactivated user is still returned — that state
         is usually the answer the caller is looking for.
+
+
+        An internal caller can read any user. Any other caller can read their own
+        profile and users who are registered contacts on at least one of the caller's
+        own projects, with `projectAccess` limited to those shared projects. For any
+        other user the answer is 404, the same as an id that does not exist.
       operationId: getUser
       tags: [Users]
       parameters:
@@ -5072,7 +5088,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: User not found.
+          description: "User not found, or not visible to the caller."
           content:
             application/json:
               schema:

@@ -30,9 +30,9 @@ import (
 // Only successful responses are cached. An error, NotFoundError included, is
 // returned uncached, so a user created a moment later is found at once.
 //
-// Caching GetUser by id alone is safe because its response does not depend
-// on who is asking: authorization runs in the middleware before the handler,
-// on every request, hit or miss. GetMe is keyed by the caller's own email.
+// GetUser is cached by id and holds the full record. What a caller may see of
+// it depends on who is asking, so that narrowing is applied on every read, hit
+// or miss (see userDetailScoper). GetMe is keyed by the caller's own email.
 type cachedUserService struct {
 	UserService
 	cache UserCache
@@ -43,6 +43,14 @@ func NewCachedUserService(inner UserService, cache UserCache) UserService {
 	return &cachedUserService{UserService: inner, cache: cache}
 }
 
+// userDetailScoper is implemented by the real user service. It splits GetUser
+// into the caller-independent read (what the cache stores) and the narrowing to
+// the caller's scope, which must run on every read, cached or not.
+type userDetailScoper interface {
+	loadUserDetail(ctx context.Context, id string) (domain.UserDetail, error)
+	scopeUserDetail(ctx context.Context, u domain.UserDetail) (domain.UserDetail, error)
+}
+
 // GetUser implements UserService.
 func (s *cachedUserService) GetUser(ctx context.Context, id string) (domain.UserDetail, error) {
 	// Validate before touching the cache, so a malformed id costs no round
@@ -50,15 +58,29 @@ func (s *cachedUserService) GetUser(ctx context.Context, id string) (domain.User
 	if err := validateUUIDs("id", []string{id}); err != nil {
 		return domain.UserDetail{}, err
 	}
+	scoper, scoped := s.UserService.(userDetailScoper)
 	if d, ok := s.cache.GetUserDetail(ctx, id); ok {
+		if scoped {
+			return scoper.scopeUserDetail(ctx, d)
+		}
 		return d, nil
 	}
-	d, err := s.UserService.GetUser(ctx, id)
+	if !scoped {
+		d, err := s.UserService.GetUser(ctx, id)
+		if err != nil {
+			return domain.UserDetail{}, err
+		}
+		s.cache.SetUserDetail(ctx, d)
+		return d, nil
+	}
+	// The cache holds the full record; the caller's view of it is derived per
+	// request.
+	d, err := scoper.loadUserDetail(ctx, id)
 	if err != nil {
 		return domain.UserDetail{}, err
 	}
 	s.cache.SetUserDetail(ctx, d)
-	return d, nil
+	return scoper.scopeUserDetail(ctx, d)
 }
 
 // GetMe implements UserService.
