@@ -105,6 +105,7 @@ func routerWithGuard(t *testing.T, gitInternals bool, g internalOnlyWorkItemReje
 		cfg.EngineeringEntityBaseURL = "http://engineering.invalid"
 	}
 	withTestAuth(t, cfg)
+	withTestClients(cfg)
 	router, _ := NewRouter(pool, cfg)
 	return router
 }
@@ -130,7 +131,7 @@ func TestCaseIDGuard_WiredOnlyWhenGitInternalsIsActive(t *testing.T) {
 		router := routerWithGuard(t, false, g)
 		for _, rt := range routes {
 			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, strings.NewReader(`{}`)))
+			router.ServeHTTP(rec, asClient(httptest.NewRequest(rt.method, rt.path, strings.NewReader(`{}`)), testM2MClientID))
 			if strings.Contains(rec.Body.String(), "case not found") && g.calls > 0 {
 				t.Fatalf("%s %s was guarded with the flag off", rt.method, rt.path)
 			}
@@ -144,14 +145,14 @@ func TestCaseIDGuard_WiredOnlyWhenGitInternalsIsActive(t *testing.T) {
 		router := routerWithGuard(t, true, g)
 		for _, rt := range routes {
 			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, strings.NewReader(`{}`)))
+			router.ServeHTTP(rec, asClient(httptest.NewRequest(rt.method, rt.path, strings.NewReader(`{}`)), testM2MClientID))
 			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "case not found") {
 				t.Errorf("%s %s = %d %s, want the guard's 404", rt.method, rt.path, rec.Code, rec.Body.String())
 			}
 		}
 		before := g.calls
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/cases/0190a4b0-0000-7000-8000-0000000000c2/comments", strings.NewReader(`{}`)))
+		router.ServeHTTP(rec, asClient(httptest.NewRequest(http.MethodPost, "/cases/0190a4b0-0000-7000-8000-0000000000c2/comments", strings.NewReader(`{}`)), testM2MClientID))
 		if g.calls != before+1 || strings.Contains(rec.Body.String(), "case not found") {
 			t.Errorf("ordinary id: calls %d->%d body=%s", before, g.calls, rec.Body.String())
 		}

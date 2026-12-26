@@ -60,3 +60,27 @@ func withTestAuth(t *testing.T, cfg *config.Config) {
 	cfg.AuthIssuer, cfg.AuthJWKSURL = testAuthConfig(t)
 	cfg.AuthUserTokenAudiences = []string{"test-spa"}
 }
+
+const (
+	// testM2MClientID is an allow-listed internal client (an M2M credential).
+	testM2MClientID = "test-m2m-client"
+	// testPortalClientID is the staff portal backend's client id; with no user
+	// token it resolves to a refusal, so it stands in for a caller that is not internal.
+	testPortalClientID = "test-portal-backend-client"
+)
+
+// withTestClients configures the client ids the access service recognises, so a
+// request through the real router can carry a caller without a signed token and
+// without a database: x-jwt-assertion is decoded, not verified.
+func withTestClients(cfg *config.Config) {
+	cfg.M2MClientIDs = map[string]bool{testM2MClientID: true}
+	cfg.CSMPortalBackendClientID = testPortalClientID
+	cfg.CSMPortalUserDomain = "example.com"
+}
+
+// asClient sets the gateway client assertion header on req for clientID.
+func asClient(req *http.Request, clientID string) *http.Request {
+	enc := base64.RawURLEncoding.EncodeToString
+	req.Header.Set("x-jwt-assertion", enc([]byte(`{"alg":"none","typ":"JWT"}`))+"."+enc([]byte(`{"client_id":"`+clientID+`"}`))+".c2ln")
+	return req
+}

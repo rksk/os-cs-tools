@@ -62,11 +62,11 @@ func TestCommentByIDRoutesAreInternalOnly(t *testing.T) {
 // TestCommentByIDRoutesAreInternalOnly's negative complement: POST /comments
 // and POST /comments/search must NOT be behind internalOnly, since
 // customer-portal-backend calls both so customers can post and read
-// comments on their own cases. A request with no token still reaches
-// auth.Middleware's own 401 (every route requires a validated token), but
-// NOT internalOnly's distinct "authorized internal client credential"
-// message -- the two 401s come from different layers, and this test tells
-// them apart to confirm no internalOnly wrapper was added here by mistake.
+// comments on their own cases. The caller here is one that is not internal (the
+// portal backend's client id with no user token, which resolves to a refusal):
+// internalOnly would answer with its own "only available to internal callers"
+// message, which this test looks for to confirm no internalOnly wrapper was
+// added by mistake.
 func TestCommentCreateAndSearchStayOpenToAnyValidatedCaller(t *testing.T) {
 	router := newPortalWriteRouter(t, false)
 	for _, tc := range []struct{ name, method, path string }{
@@ -75,9 +75,9 @@ func TestCommentCreateAndSearchStayOpenToAnyValidatedCaller(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}"))
+			req := asClient(httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}")), testPortalClientID)
 			router.ServeHTTP(rec, req)
-			if strings.Contains(rec.Body.String(), "authorized internal client credential") {
+			if strings.Contains(rec.Body.String(), "only available to internal callers") {
 				t.Errorf("%s %s = %d (%s), did not want internalOnly's gate on this route", tc.method, tc.path, rec.Code, strings.TrimSpace(rec.Body.String()))
 			}
 		})

@@ -64,6 +64,7 @@ func newPortalWriteRouter(t *testing.T, flagOn bool) http.Handler {
 		CSMMigrationPortalWritesEnabled: flagOn,
 	}
 	withTestAuth(t, cfg)
+	withTestClients(cfg)
 	router, _ := NewRouter(pool, cfg)
 	return router
 }

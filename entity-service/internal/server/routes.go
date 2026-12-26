@@ -1687,7 +1687,7 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	mux.HandleFunc("GET /health", handler.HealthCheck)
 
 	if salesforceEventHandler != nil {
-		mux.HandleFunc("POST /salesforce/events", salesforceEventHandler.HandleEvent)
+		mux.HandleFunc("POST /salesforce/events", internalOnly(accessSvc, salesforceEventHandler.HandleEvent))
 	}
 	if acpReopenCheckHandler != nil {
 		// The daily ACP reopen check, called by csm-scheduled-tasks: any
@@ -1745,9 +1745,9 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	// exists (production always has one; tests may pass nil). With no database
 	// they 404 rather than panicking on a nil pool.
 	if eventPublishFailureHandler != nil {
-		mux.HandleFunc("POST /event-publish-failures", eventPublishFailureHandler.CreateEventPublishFailure)
-		mux.HandleFunc("POST /event-publish-failures/search", eventPublishFailureHandler.SearchEventPublishFailures)
-		mux.HandleFunc("POST /event-publish-failures/{id}/resolve", eventPublishFailureHandler.ResolveEventPublishFailure)
+		mux.HandleFunc("POST /event-publish-failures", internalOnly(accessSvc, eventPublishFailureHandler.CreateEventPublishFailure))
+		mux.HandleFunc("POST /event-publish-failures/search", internalOnly(accessSvc, eventPublishFailureHandler.SearchEventPublishFailures))
+		mux.HandleFunc("POST /event-publish-failures/{id}/resolve", internalOnly(accessSvc, eventPublishFailureHandler.ResolveEventPublishFailure))
 	}
 	if slaStatusHandler != nil {
 		mux.HandleFunc("GET /sla-status", slaStatusHandler.SearchActiveSLAStatuses)
@@ -1815,14 +1815,14 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		mux.HandleFunc("POST /autoclosure/cases/{id}/advance", internalOnly(accessSvc, autoclosureHandler.Advance))
 	}
 	if scheduledTaskRunHandler != nil {
-		mux.HandleFunc("POST /scheduled-tasks/attempts", scheduledTaskRunHandler.AttemptScheduledTaskRun)
-		mux.HandleFunc("PATCH /scheduled-tasks/attempts/{id}", scheduledTaskRunHandler.UpdateScheduledTaskRunAttempt)
-		mux.HandleFunc("GET /scheduled-tasks/attempts", scheduledTaskRunHandler.ListScheduledTaskRuns)
-		mux.HandleFunc("DELETE /scheduled-tasks/attempts", scheduledTaskRunHandler.DeleteScheduledTaskRuns)
+		mux.HandleFunc("POST /scheduled-tasks/attempts", internalOnly(accessSvc, scheduledTaskRunHandler.AttemptScheduledTaskRun))
+		mux.HandleFunc("PATCH /scheduled-tasks/attempts/{id}", internalOnly(accessSvc, scheduledTaskRunHandler.UpdateScheduledTaskRunAttempt))
+		mux.HandleFunc("GET /scheduled-tasks/attempts", internalOnly(accessSvc, scheduledTaskRunHandler.ListScheduledTaskRuns))
+		mux.HandleFunc("DELETE /scheduled-tasks/attempts", internalOnly(accessSvc, scheduledTaskRunHandler.DeleteScheduledTaskRuns))
 	}
 	if alertIncidentMappingHandler != nil {
-		mux.HandleFunc("POST /alert-incident-mappings", alertIncidentMappingHandler.CreateAlertIncidentMapping)
-		mux.HandleFunc("POST /alert-incident-mappings/lookup", alertIncidentMappingHandler.LookupAlertIncidentMappings)
+		mux.HandleFunc("POST /alert-incident-mappings", internalOnly(accessSvc, alertIncidentMappingHandler.CreateAlertIncidentMapping))
+		mux.HandleFunc("POST /alert-incident-mappings/lookup", internalOnly(accessSvc, alertIncidentMappingHandler.LookupAlertIncidentMappings))
 	}
 	if scheduleHandler != nil {
 		mux.HandleFunc("GET /team-schedule/catalogue", scheduleHandler.GetScheduleCatalogue)
@@ -2645,12 +2645,12 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	}
 
 	if outageHandler != nil {
-		mux.HandleFunc("POST /outages", outageHandler.CreateOutage)
+		mux.HandleFunc("POST /outages", internalOnly(accessSvc, outageHandler.CreateOutage))
 		mux.HandleFunc("POST /outages/search", outageHandler.SearchOutages)
 		mux.HandleFunc("GET /outages/metadata", outageHandler.GetOutageMetadata)
 		mux.HandleFunc("GET /outages/{id}", outageHandler.GetOutage)
-		mux.HandleFunc("PATCH /outages/{id}", outageHandler.PatchOutage)
-		mux.HandleFunc("POST /outages/{id}/communications", outageHandler.AddOutageCommunication)
+		mux.HandleFunc("PATCH /outages/{id}", internalOnly(accessSvc, outageHandler.PatchOutage))
+		mux.HandleFunc("POST /outages/{id}/communications", internalOnly(accessSvc, outageHandler.AddOutageCommunication))
 		mux.HandleFunc("POST /outages/{id}/communications/search", outageHandler.SearchOutageCommunications)
 	}
 
@@ -2670,10 +2670,10 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		mux.HandleFunc("POST /internal/availability/sweep", internalOnly(accessSvc, availabilityHandler.Sweep))
 	}
 	if cloudStatusHandler != nil {
-		mux.HandleFunc("POST /internal/cloud-status/sweep", cloudStatusHandler.Sweep)
-		mux.HandleFunc("GET /internal/cloud-status/pending", cloudStatusHandler.Pending)
-		mux.HandleFunc("POST /internal/cloud-status/{id}/delivery", cloudStatusHandler.RecordDelivery)
-		mux.HandleFunc("POST /internal/cloud-status/{id}/claim", cloudStatusHandler.Claim)
+		mux.HandleFunc("POST /internal/cloud-status/sweep", internalOnly(accessSvc, cloudStatusHandler.Sweep))
+		mux.HandleFunc("GET /internal/cloud-status/pending", internalOnly(accessSvc, cloudStatusHandler.Pending))
+		mux.HandleFunc("POST /internal/cloud-status/{id}/delivery", internalOnly(accessSvc, cloudStatusHandler.RecordDelivery))
+		mux.HandleFunc("POST /internal/cloud-status/{id}/claim", internalOnly(accessSvc, cloudStatusHandler.Claim))
 	}
 
 	mux.HandleFunc("POST /problems", internalOnly(accessSvc, problemHandler.CreateProblem))
@@ -2831,7 +2831,7 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 						// queries on the request context, and they must share the
 						// same deadline as the handler instead of running unbounded.
 						middleware.TimeoutWith(cfg.RequestTimeout, attachmentRequestTimeout)(
-							callerIdentityMiddleware(accessSvc)(mux),
+							callerIdentityMiddleware(accessSvc, mux, anonymousRoutes),
 						),
 					),
 				),

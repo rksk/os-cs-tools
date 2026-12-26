@@ -18,12 +18,12 @@ package server
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/auth"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/service"
@@ -41,6 +41,23 @@ func (s stubAccess) ResolveScope(context.Context) (service.AccessScope, error) {
 	return s.scope, s.err
 }
 
+// validatedRequest builds a request carrying an identity the auth middleware
+// accepted, which is what callerIdentityMiddleware requires before it resolves
+// anything.
+func validatedRequest(method, path string, id auth.Identity) *http.Request {
+	id.Validated = true
+	req := httptest.NewRequest(method, path, nil)
+	return req.WithContext(auth.WithIdentity(req.Context(), id))
+}
+
+// gateFor wraps next in callerIdentityMiddleware over a mux that routes every
+// path to next, so any path the test sends matches a registered pattern.
+func gateFor(access service.AccessService, next http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", next)
+	return callerIdentityMiddleware(access, mux, anonymousRoutes)
+}
+
 // run sends one request through callerIdentityMiddleware and reports what the next
 // handler saw in its context.
 func runIdentityMiddleware(t *testing.T, access service.AccessService) (scope repository.SearchScope, attached, called bool) {
@@ -49,7 +66,7 @@ func runIdentityMiddleware(t *testing.T, access service.AccessService) (scope re
 		called = true
 		scope, attached = repository.CallerIdentityFromContext(r.Context())
 	})
-	callerIdentityMiddleware(access)(next).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	gateFor(access, next).ServeHTTP(httptest.NewRecorder(), validatedRequest(http.MethodGet, "/", auth.Identity{}))
 	return scope, attached, called
 }
 
@@ -87,17 +104,99 @@ func TestCallerIdentityMiddleware_AResolvedStaffScopeStaysUnrestricted(t *testin
 	}
 }
 
-// A request whose scope cannot be resolved still reaches its handler, with nothing
-// attached: that is what makes every consumer fail closed (the customer view applies to
-// a request with no resolved scope).
-func TestCallerIdentityMiddleware_AnUnresolvedScopeAttachesNothing(t *testing.T) {
-	_, attached, called := runIdentityMiddleware(t, stubAccess{err: errors.New("no verified identity")})
+// A request whose scope cannot be resolved for a reason other than "no caller"
+// (a user token for an email with no active user row, say) still reaches its
+// handler, with nothing attached: first-time callers must reach the handlers
+// that register them, and every consumer fails closed without a scope.
+func TestCallerIdentityMiddleware_ANonAuthenticationFailureAttachesNothing(t *testing.T) {
+	_, attached, called := runIdentityMiddleware(t, stubAccess{err: &apierror.ForbiddenError{Msg: "no access for this user"}})
 
 	if !called {
-		t.Fatal("the next handler was not called: the middleware must never reject")
+		t.Fatal("the next handler was not called: only a missing caller is refused here")
 	}
 	if attached {
 		t.Error("a scope was attached for a request whose scope could not be resolved")
+	}
+}
+
+// A request with no user token and no allow-listed client id has no caller at
+// all: it is refused before any handler runs.
+func TestCallerIdentityMiddleware_NoResolvableCallerIs401(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+	rec := httptest.NewRecorder()
+	gateFor(stubAccess{err: &apierror.UnauthorizedError{Msg: "a user token is required"}}, next).
+		ServeHTTP(rec, validatedRequest(http.MethodPost, "/cases", auth.Identity{}))
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", rec.Code)
+	}
+	if called {
+		t.Error("the handler ran for a request with no resolvable caller")
+	}
+}
+
+// A request whose identity was never validated is refused with 503, and the
+// resolver is not even consulted.
+func TestCallerIdentityMiddleware_UnvalidatedIdentityIs503(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+	rec := httptest.NewRecorder()
+	// stubAccess would resolve a staff scope; the refusal must come first.
+	gateFor(stubAccess{scope: service.AccessScope{Unrestricted: true}}, next).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/cases", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", rec.Code)
+	}
+	if called {
+		t.Error("the handler ran for a request whose identity was never validated")
+	}
+}
+
+// The anonymous allow-list is exactly the liveness probe; it is served with no
+// identity at all, and a request that matches no route keeps the mux's own 404.
+func TestCallerIdentityMiddleware_AnonymousRoutesAndUnknownPaths(t *testing.T) {
+	if len(anonymousRoutes) != 1 || !anonymousRoutes["GET /health"] {
+		t.Fatalf("anonymousRoutes = %v, want exactly GET /health", anonymousRoutes)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("POST /cases", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	gate := callerIdentityMiddleware(stubAccess{err: &apierror.UnauthorizedError{Msg: "no caller"}}, mux, anonymousRoutes)
+
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/health", http.StatusOK},
+		{http.MethodGet, "/nowhere", http.StatusNotFound},
+		{http.MethodGet, "/cases", http.StatusMethodNotAllowed},
+		{http.MethodPost, "/cases", http.StatusUnauthorized},
+		{http.MethodPost, "/health", http.StatusMethodNotAllowed},
+	} {
+		rec := httptest.NewRecorder()
+		gate.ServeHTTP(rec, validatedRequest(tc.method, tc.path, auth.Identity{}))
+		if rec.Code != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+}
+
+// A validated staff caller passes and the handler sees the resolved scope.
+func TestCallerIdentityMiddleware_ValidIdentityPasses(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if _, ok := repository.CallerIdentityFromContext(r.Context()); !ok {
+			t.Error("the resolved scope was not attached")
+		}
+	})
+	rec := httptest.NewRecorder()
+	gateFor(stubAccess{scope: service.AccessScope{Unrestricted: true}}, next).
+		ServeHTTP(rec, validatedRequest(http.MethodPost, "/cases", auth.Identity{UserEmail: "staff@example.com"}))
+	if !called || rec.Code != http.StatusOK {
+		t.Errorf("status = %d, handler called = %v, want it to pass", rec.Code, called)
 	}
 }
 
@@ -126,7 +225,7 @@ func TestCallerIdentityMiddleware_ReadOnlyCallerMayOnlyRead(t *testing.T) {
 		called := false
 		next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
 		rec := httptest.NewRecorder()
-		callerIdentityMiddleware(access)(next).ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		gateFor(access, next).ServeHTTP(rec, validatedRequest(tc.method, tc.path, auth.Identity{}))
 		if rec.Code != tc.want {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
 		}
@@ -145,7 +244,7 @@ func TestCallerIdentityMiddleware_OtherCallersMayWrite(t *testing.T) {
 		called := false
 		next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
 		rec := httptest.NewRecorder()
-		callerIdentityMiddleware(stubAccess{scope: scope})(next).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/cases", nil))
+		gateFor(stubAccess{scope: scope}, next).ServeHTTP(rec, validatedRequest(http.MethodPost, "/cases", auth.Identity{}))
 		if !called || rec.Code != http.StatusOK {
 			t.Errorf("%s: POST /cases = %d, handler called = %v, want it to pass", name, rec.Code, called)
 		}
@@ -168,9 +267,8 @@ func TestCallerIdentityMiddleware_OwnerWriteResolvesAsCustomer(t *testing.T) {
 		var got auth.Identity
 		access := identityEchoAccess{got: &got}
 		next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{ViewAllReadOnly: true}))
-		callerIdentityMiddleware(access)(next).ServeHTTP(httptest.NewRecorder(), req)
+		req := validatedRequest(tc.method, tc.path, auth.Identity{ViewAllReadOnly: true})
+		gateFor(access, next).ServeHTTP(httptest.NewRecorder(), req)
 		if got.ViewAllReadOnly != tc.wantReadOnly || got.ScopeToMemberships != tc.wantMemberOf {
 			t.Errorf("%s %s: identity viewAllReadOnly=%v scopeToMemberships=%v, want %v/%v",
 				tc.method, tc.path, got.ViewAllReadOnly, got.ScopeToMemberships, tc.wantReadOnly, tc.wantMemberOf)

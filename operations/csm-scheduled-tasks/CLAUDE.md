@@ -872,8 +872,8 @@ both places.
   invoices is the same one-off listing screening reads (`copySnapshot`), read lazily on a full-sweep day.
   entity-service acts on the events only for the families it has ingest enabled for
   (`CSM_MIGRATION_SALESFORCE_{ACCOUNT,PROJECT,OPPORTUNITY}_INGEST_ENABLED`); otherwise it acknowledges and
-  ignores them (204). The route has no per-route check, so an M2M client works (`routes.go`
-  `POST /salesforce/events`, `HandleEvent` never calls `ResolveScope`). Not repaired, because the copy
+  ignores them (204). The route is internal only (`routes.go` `internalOnly`), so an M2M client (a client in
+  `M2M_CLIENT_IDS`) works. Not repaired, because the copy
   cannot be matched or read: the opportunity's stage and EULA and link existence (CSM's rows carry no
   Salesforce id), the account's status and primary partner (CSM's account read does not return them).
 - **Running without sales-entity-service reads (`ACP_SALES_ENTITY_READS`, `on` default, `off`).** With `off`

@@ -117,7 +117,7 @@ failure record for each attempt, because a person re-sending that record while t
 retries would send the event twice. The job keeps its own retry state (section 6).
 
 **INT-225** These endpoints are available only when there is a database. Without one they are
-not registered. The service does not check the caller. (**Confirm**, see 8.3.)
+not registered. Only internal callers (a staff user token or an allow-listed internal client) may use them; every other caller is refused.
 
 ## 5. The events
 
@@ -239,7 +239,7 @@ a link field, because the notification service rejects fields it does not know (
    deduplicate on, and a re-sent failure record can duplicate an event that did reach the hub.
 2. **Nothing re-sends failed events automatically.** Operators must read the failure records
    and re-send by hand. Is that acceptable, or should there be a retry job?
-3. **No caller check** on creating, searching or resolving failure records inside this service.
+3. **Caller check is at the route only.** Creating, searching or resolving failure records is limited to internal callers by the route; the service itself does not check again.
 4. **An SLA clock-register event type exists but is never published.** Its payload and name are
    defined, but nothing in this service publishes it. Is it retired?
 5. **Double emails during the migration.** While the legacy system still sends its own flows,
