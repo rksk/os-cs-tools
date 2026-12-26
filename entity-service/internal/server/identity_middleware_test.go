@@ -18,9 +18,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
@@ -104,18 +106,75 @@ func TestCallerIdentityMiddleware_AResolvedStaffScopeStaysUnrestricted(t *testin
 	}
 }
 
-// A request whose scope cannot be resolved for a reason other than "no caller"
-// (a user token for an email with no active user row, say) still reaches its
-// handler, with nothing attached: first-time callers must reach the handlers
-// that register them, and every consumer fails closed without a scope.
-func TestCallerIdentityMiddleware_ANonAuthenticationFailureAttachesNothing(t *testing.T) {
-	_, attached, called := runIdentityMiddleware(t, stubAccess{err: &apierror.ForbiddenError{Msg: "no access for this user"}})
+// A caller the lookup refuses as Forbidden (a valid token with no active user row)
+// is refused on every route except the ones that serve a first-time caller their
+// own record, which are reached with nothing attached.
+func TestCallerIdentityMiddleware_ForbiddenCallerOnlyReachesTheAllowList(t *testing.T) {
+	forbidden := stubAccess{err: &apierror.ForbiddenError{Msg: "no access for this user"}}
 
-	if !called {
-		t.Fatal("the next handler was not called: only a missing caller is refused here")
-	}
-	if attached {
-		t.Error("a scope was attached for a request whose scope could not be resolved")
+	t.Run("a route outside the allow-list is refused with 403", func(t *testing.T) {
+		called := false
+		next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+		rec := httptest.NewRecorder()
+		gateFor(forbidden, next).ServeHTTP(rec, validatedRequest(http.MethodPost, "/cases", auth.Identity{UserEmail: "new.user@example.com"}))
+		if rec.Code != http.StatusForbidden || called {
+			t.Errorf("status = %d, handler called = %v, want 403 and no call", rec.Code, called)
+		}
+	})
+
+	t.Run("every allow-listed route passes with nothing attached", func(t *testing.T) {
+		for pattern := range unprovisionedCallerRoutes {
+			method, path, _ := strings.Cut(pattern, " ")
+			var called, attached bool
+			mux := http.NewServeMux()
+			mux.HandleFunc(pattern, func(_ http.ResponseWriter, r *http.Request) {
+				called = true
+				_, attached = repository.CallerIdentityFromContext(r.Context())
+			})
+			rec := httptest.NewRecorder()
+			callerIdentityMiddleware(forbidden, mux, anonymousRoutes).
+				ServeHTTP(rec, validatedRequest(method, path, auth.Identity{UserEmail: "new.user@example.com"}))
+			if !called || attached || rec.Code != http.StatusOK {
+				t.Errorf("%s: status = %d, called = %v, attached = %v, want a pass with nothing attached", pattern, rec.Code, called, attached)
+			}
+		}
+	})
+
+	t.Run("the allow-list is exactly the caller's own record routes", func(t *testing.T) {
+		want := []string{"GET /users/me", "PATCH /users/me", "POST /users/me/memberships/register"}
+		got := make([]string, 0, len(unprovisionedCallerRoutes))
+		for pattern := range unprovisionedCallerRoutes {
+			got = append(got, pattern)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("unprovisionedCallerRoutes = %v, want %v", got, want)
+		}
+	})
+}
+
+// A lookup that fails to answer is refused, never passed through: 503 when the
+// service reports itself unavailable, 500 for any other error, on every route
+// including the allow-listed ones.
+func TestCallerIdentityMiddleware_LookupFailureIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"unavailable", &apierror.ServiceUnavailableError{Msg: "lookup unavailable"}, http.StatusServiceUnavailable},
+		{"other error", errors.New("connection reset"), http.StatusInternalServerError},
+	} {
+		for _, path := range []string{"/cases", "/users/me"} {
+			called := false
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+			rec := httptest.NewRecorder()
+			gateFor(stubAccess{err: tc.err}, next).ServeHTTP(rec, validatedRequest(http.MethodGet, path, auth.Identity{UserEmail: "a@example.com"}))
+			if rec.Code != tc.want || called {
+				t.Errorf("%s %s: status = %d, handler called = %v, want %d and no call", tc.name, path, rec.Code, called, tc.want)
+			}
+		}
 	}
 }
 

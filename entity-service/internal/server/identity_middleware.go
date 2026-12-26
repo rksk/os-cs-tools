@@ -42,6 +42,18 @@ var anonymousRoutes = map[string]bool{
 	"GET /health": true,
 }
 
+// unprovisionedCallerRoutes are the only route patterns served to a caller the
+// identity lookup refuses with Forbidden (a valid token for an email with no
+// active user row yet, or one whose rows do not allow access). They are the
+// routes a first-time caller uses on their own record: reading and updating
+// their profile, and registering the project memberships they were invited to.
+// Every other route refuses that caller with 403.
+var unprovisionedCallerRoutes = map[string]bool{
+	"GET /users/me":                       true,
+	"PATCH /users/me":                     true,
+	"POST /users/me/memberships/register": true,
+}
+
 // callerIdentityMiddleware resolves the caller's identity once per request
 // (via the same AccessService.ResolveScope every scoped endpoint already
 // calls), attaches it to the request context so repository.Scoped can read it
@@ -64,13 +76,15 @@ var anonymousRoutes = map[string]bool{
 //     here, before any handler runs. A handler whose repository takes the raw
 //     pool (no Scoped wrapper, no row-level policy) is therefore never
 //     reached by an anonymous caller, however its repository is built.
-//   - Any other resolution failure is passed through with no identity
-//     attached: a user token for an email with no active user row
-//     (ForbiddenError) must reach the handlers that provision or register a
-//     first-time caller, and a lookup failure is for the handler to report in
-//     its own terms. A protected repository method reached this way returns
-//     repository.ErrNoCallerIdentity, and underneath that the forced row-level
-//     policies on the tables fail closed regardless of what Go does.
+//   - A caller the lookup refuses as Forbidden (a valid token whose email has
+//     no active user row, or whose rows do not allow access) gets 403, except
+//     on the routes in unprovisionedCallerRoutes, which serve a first-time
+//     caller their own record and are reached with no identity attached. A
+//     protected repository method reached that way returns
+//     repository.ErrNoCallerIdentity, and the forced row-level policies on the
+//     tables fail closed regardless of what Go does.
+//   - A lookup that fails to answer is refused: 503 when the service reports
+//     itself unavailable, 500 for any other error.
 //
 // A successful resolution is attached with repository.WithCallerIdentity, so
 // ResolveScope's own cache check short-circuits for every service that calls
@@ -101,19 +115,37 @@ func callerIdentityMiddleware(access service.AccessService, mux *http.ServeMux, 
 		}
 
 		scope, err := access.ResolveScope(ctx)
-		switch {
-		case err == nil:
+		if err == nil {
 			if scope.ReadOnly && !isReadRequest(r) {
 				apierror.WriteJSON(w, http.StatusForbidden, "this view is read only")
 				return
 			}
 			ctx = repository.WithCallerIdentity(ctx, scope)
+			mux.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+
+		var fe *apierror.ForbiddenError
+		switch {
+		case errors.As(err, &fe) && unprovisionedCallerRoutes[pattern]:
+			// A signed-in user with no active user row yet: served with no
+			// identity attached, because these routes read or create that
+			// caller's own record.
+			mux.ServeHTTP(w, r.WithContext(ctx))
+		case errors.As(err, &fe):
+			apierror.WriteJSON(w, http.StatusForbidden, fe.Msg)
 		case isUnauthorized(err):
 			slog.WarnContext(ctx, "request refused: no resolvable caller", "route", pattern)
 			apierror.WriteJSON(w, http.StatusUnauthorized, err.Error())
-			return
+		default:
+			var sue *apierror.ServiceUnavailableError
+			if errors.As(err, &sue) {
+				apierror.WriteJSON(w, http.StatusServiceUnavailable, sue.Msg)
+				return
+			}
+			slog.ErrorContext(ctx, "caller lookup failed", "route", pattern, "err", sanitizeLog(err.Error())) // #nosec G706 error is sanitized
+			apierror.WriteJSON(w, http.StatusInternalServerError, "internal server error")
 		}
-		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
