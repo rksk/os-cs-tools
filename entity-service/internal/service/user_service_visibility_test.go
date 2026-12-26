@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
@@ -143,15 +144,24 @@ func TestUserService_GetUser_CallerScope(t *testing.T) {
 		}
 	})
 
-	t.Run("not-visible and missing ids give the same message", func(t *testing.T) {
+	t.Run("out-of-scope and nonexistent ids give byte-identical errors, whatever the id casing", func(t *testing.T) {
+		upper := "AAAAAAAA-0000-4000-8000-0000000000AB"
 		repo := visRepo("outside.person@example.com", visAccess(visOtherProject, true))
-		_, hidden := NewUserService(repo, visCustomerScope(), "").GetUser(ctx, userDetailTestID)
 		missing := stubUserRepo{getUserDetail: func(_ context.Context, id string) (domain.UserDetail, error) {
 			return domain.UserDetail{}, &apierror.NotFoundError{Msg: "no user found with id: " + id}
 		}}
-		_, gone := NewUserService(missing, visCustomerScope(), "").GetUser(ctx, userDetailTestID)
-		if hidden == nil || gone == nil || hidden.Error() != gone.Error() {
-			t.Errorf("hidden = %v, missing = %v, want identical", hidden, gone)
+		for _, id := range []string{userDetailTestID, upper} {
+			_, hidden := NewUserService(repo, visCustomerScope(), "").GetUser(ctx, id)
+			_, gone := NewUserService(missing, visCustomerScope(), "").GetUser(ctx, id)
+			if hidden == nil || gone == nil || hidden.Error() != gone.Error() {
+				t.Fatalf("id %s: hidden = %v, missing = %v, want identical", id, hidden, gone)
+			}
+			if strings.Contains(strings.ToLower(hidden.Error()), strings.ToLower(id)) {
+				t.Errorf("error %q echoes the id", hidden.Error())
+			}
+			if hidden.Error() != "user not found" {
+				t.Errorf("error = %q, want the constant message", hidden.Error())
+			}
 		}
 	})
 }
@@ -245,4 +255,17 @@ func TestUserService_CreateUser_RequiresInternalCaller(t *testing.T) {
 			t.Error("expected the user to be created")
 		}
 	})
+}
+
+func TestCachedUserService_GetUser_NotFoundIsConstant(t *testing.T) {
+	ctx := context.Background()
+	upper := "AAAAAAAA-0000-4000-8000-0000000000AB"
+	repo := visRepo("outside.person@example.com", visAccess(visOtherProject, true))
+	svc := NewCachedUserService(NewUserService(repo, visCustomerScope(), ""), newFakeUserCache())
+	for i := 0; i < 2; i++ { // second pass is served from the cache
+		_, err := svc.GetUser(ctx, upper)
+		if err == nil || err.Error() != "user not found" {
+			t.Fatalf("pass %d: err = %v, want the constant message", i, err)
+		}
+	}
 }

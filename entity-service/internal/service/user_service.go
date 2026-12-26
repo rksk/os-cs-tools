@@ -276,11 +276,22 @@ func (s *userService) GetUser(ctx context.Context, id string) (domain.UserDetail
 	return s.scopeUserDetail(ctx, u)
 }
 
+// errUserNotFound is the one answer for a user that does not exist and for a
+// user the caller may not read. The text is constant and carries no id, so the
+// two cases (and any spelling of the id) give byte-identical errors.
+func errUserNotFound() error {
+	return &apierror.NotFoundError{Msg: "user not found"}
+}
+
 // loadUserDetail reads the full record for id, independent of who is asking.
 // id must already be validated.
 func (s *userService) loadUserDetail(ctx context.Context, id string) (domain.UserDetail, error) {
 	u, err := s.repo.GetUserDetail(ctx, id)
 	if err != nil {
+		var nf *apierror.NotFoundError
+		if errors.As(err, &nf) {
+			return domain.UserDetail{}, errUserNotFound()
+		}
 		return domain.UserDetail{}, err
 	}
 	if u.Roles, err = s.repo.GetUserRoles(ctx, id); err != nil {
@@ -318,7 +329,6 @@ func (s *userService) scopeUserDetail(ctx context.Context, u domain.UserDetail) 
 	if scope.Unrestricted {
 		return u, nil
 	}
-	notFound := &apierror.NotFoundError{Msg: "no user found with id: " + u.ID}
 	if u.Email != "" && strings.EqualFold(u.Email, scope.ViewerEmail) {
 		return u, nil
 	}
@@ -335,7 +345,7 @@ func (s *userService) scopeUserDetail(ctx context.Context, u domain.UserDetail) 
 		}
 	}
 	if len(shared) == 0 {
-		return domain.UserDetail{}, notFound
+		return domain.UserDetail{}, errUserNotFound()
 	}
 	u.ProjectAccess = shared
 	return u, nil
